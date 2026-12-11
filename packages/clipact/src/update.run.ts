@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { realpathSync as fsRealpathSync, readFileSync } from 'node:fs'
 import { chmod, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
+import { gunzip } from 'node:zlib'
 import { type Env, isSet } from './agent.ts'
 import {
   type CliOptions,
@@ -47,10 +48,23 @@ export interface UpdateCache {
   lastSuccessfulAt?: string
 }
 
+/** Supported standalone release asset formats. */
+export type ReleaseAssetFormat = 'raw' | 'gz' | 'tar.gz'
+
 /** One downloadable binary entry in a release manifest. */
 export interface ReleaseAsset {
   url: string
   sha256: string
+  /**
+   * Release asset archive format. When omitted, detected from the URL path
+   * suffix (`.tar.gz`, `.tgz`, `.gz`), defaulting to `'raw'`.
+   */
+  format?: ReleaseAssetFormat
+  /**
+   * Executable entry path inside a `.tar.gz` archive. Defaults to `cli.name`
+   * during `upgrade` (or the basename of `targetPath`).
+   */
+  entry?: string
 }
 
 /** Shape of a release manifest (`latest.json`). */
@@ -113,6 +127,11 @@ const GLOBAL_LAYOUT_RE =
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const UPGRADE_FETCH_TIMEOUT_MS = 30_000
 const SKILL_REFRESH_TIMEOUT_MS = 15_000
+const RELEASE_ASSET_FORMATS = new Set<string>(['raw', 'gz', 'tar.gz'])
+const TAR_BLOCK_SIZE = 512
+
+/** Maximum decompressed size (256 MiB) allowed for compressed standalone release assets. */
+export const MAX_DECOMPRESSED_BYTES = 256 * 1024 * 1024
 
 /** Returns `true` when `execBase` names a JS runtime binary rather than a compiled CLI. */
 function isRuntimeBinary(execBase: string): boolean {
@@ -1367,18 +1386,485 @@ async function touchCache(
 }
 
 /**
- * Downloads a standalone binary, verifies its SHA-256 checksum, and atomically
+ * Resolves the archive format of a {@link ReleaseAsset} from its explicit
+ * `format` field or, when omitted, from the URL path suffix (`.tar.gz`, `.tgz`,
+ * `.gz`), falling back to `'raw'`.
+ *
+ * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#standalone-executables-and-releases
+ */
+export function detectReleaseAssetFormat(
+  asset: Pick<ReleaseAsset, 'url' | 'format'>
+): ReleaseAssetFormat {
+  if (asset.format !== undefined) {
+    if (
+      typeof asset.format !== 'string' ||
+      !RELEASE_ASSET_FORMATS.has(asset.format)
+    ) {
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Unsupported release asset format "${String(asset.format)}" for ${asset.url}. Expected "raw", "gz", or "tar.gz".`,
+        retryable: false,
+      })
+    }
+    return asset.format
+  }
+  let pathname: string
+  try {
+    pathname = new URL(asset.url).pathname.toLowerCase()
+  } catch {
+    return 'raw'
+  }
+  if (pathname.endsWith('.tar.gz') || pathname.endsWith('.tgz')) {
+    return 'tar.gz'
+  }
+  if (pathname.endsWith('.gz')) {
+    return 'gz'
+  }
+  return 'raw'
+}
+
+/** Decompresses a gzip buffer with a strict decompressed byte ceiling. */
+function gunzipBuffer(
+  bytes: Buffer,
+  maxOutputLength: number,
+  assetUrl: string
+): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    gunzip(bytes, { maxOutputLength }, (error, output) => {
+      if (!error) {
+        resolve(output)
+        return
+      }
+      if ((error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE') {
+        reject(
+          new CliError({
+            code: 'upgrade_failed',
+            message: `Decompressed release asset from ${assetUrl} exceeds the ${maxOutputLength}-byte limit.`,
+            retryable: false,
+            cause: error,
+          })
+        )
+        return
+      }
+      reject(
+        new CliError({
+          code: 'upgrade_failed',
+          message: `Could not decompress ${assetUrl}: ${error.message}`,
+          retryable: false,
+          cause: error,
+        })
+      )
+    })
+  })
+}
+
+/** Reads a NUL-terminated UTF-8 string from a fixed-width tar header field. */
+function readTarString(header: Buffer, start: number, end: number): string {
+  const slice = header.subarray(start, end)
+  const nul = slice.indexOf(0)
+  return (nul === -1 ? slice : slice.subarray(0, nul)).toString('utf8')
+}
+
+/** Parses a NUL/space-padded ASCII octal integer from a tar header field. */
+function parseTarOctal(
+  header: Buffer,
+  start: number,
+  end: number
+): number | undefined {
+  const raw = readTarString(header, start, end).trim()
+  if (raw.length === 0) {
+    return 0
+  }
+  if (!/^[0-7]+$/.test(raw)) {
+    return undefined
+  }
+  const value = Number.parseInt(raw, 8)
+  return Number.isSafeInteger(value) ? value : undefined
+}
+
+/**
+ * Parses the 12-byte tar entry size field (bytes 124..135), supporting both
+ * standard ASCII octal and positive GNU base-256 encodings.
+ *
+ * @see https://www.gnu.org/software/tar/manual/html_node/Standard.html
+ */
+function parseTarSize(header: Buffer): number | undefined {
+  const first = header[124]
+  if (first !== undefined && (first & 0x80) !== 0) {
+    if ((first & 0x40) !== 0) {
+      return undefined
+    }
+    let value = first & 0x3f
+    for (let i = 125; i < 136; i++) {
+      value = value * 256 + (header[i] ?? 0)
+      if (!Number.isSafeInteger(value)) {
+        return undefined
+      }
+    }
+    return value
+  }
+  return parseTarOctal(header, 124, 136)
+}
+
+/** Returns `true` when every byte of a 512-byte tar block is zero. */
+function isZeroTarBlock(block: Buffer): boolean {
+  for (const byte of block) {
+    if (byte !== 0) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Verifies the unsigned 512-byte tar header checksum (bytes 148..155 treated
+ * as ASCII spaces).
+ *
+ * @see https://pubs.opengroup.org/onlinepubs/9699919799/utilities/pax.html#tag_20_92_13_06
+ */
+function hasValidTarChecksum(header: Buffer): boolean {
+  const raw = readTarString(header, 148, 156).trim()
+  if (raw.length === 0 || !/^[0-7]+$/.test(raw)) {
+    return false
+  }
+  const expected = Number.parseInt(raw, 8)
+  let sum = 0
+  for (let i = 0; i < TAR_BLOCK_SIZE; i++) {
+    sum += i >= 148 && i < 156 ? 0x20 : (header[i] ?? 0)
+  }
+  return sum === expected
+}
+
+/**
+ * Parses PAX extended header records (`<length> <key>=<value>\n`), extracting
+ * `path` and `size` overrides when present.
+ *
+ * @see https://pubs.opengroup.org/onlinepubs/9699919799/utilities/pax.html#tag_20_92_13_03
+ */
+function parsePaxRecords(payload: Buffer): { path?: string; size?: number } {
+  const result: { path?: string; size?: number } = {}
+  let pos = 0
+  while (pos < payload.length) {
+    const spaceIdx = payload.indexOf(0x20, pos)
+    if (spaceIdx === -1) {
+      throw new Error('malformed PAX extended header record')
+    }
+    const lenStr = payload.subarray(pos, spaceIdx).toString('ascii')
+    if (!/^[1-9]\d*$/.test(lenStr)) {
+      throw new Error(`invalid PAX record length "${lenStr}"`)
+    }
+    const recordLen = Number(lenStr)
+    const recordEnd = pos + recordLen
+    if (
+      !Number.isSafeInteger(recordLen) ||
+      recordLen <= spaceIdx - pos + 1 ||
+      recordEnd > payload.length ||
+      payload[recordEnd - 1] !== 0x0a
+    ) {
+      throw new Error('truncated or malformed PAX extended header record')
+    }
+    const body = payload.subarray(spaceIdx + 1, recordEnd - 1)
+    const eqIdx = body.indexOf(0x3d)
+    if (eqIdx === -1) {
+      throw new Error('PAX extended header record missing "="')
+    }
+    const key = body.subarray(0, eqIdx).toString('utf8')
+    if (key === 'path') {
+      result.path = body.subarray(eqIdx + 1).toString('utf8')
+    } else if (key === 'size') {
+      const sizeStr = body.subarray(eqIdx + 1).toString('ascii')
+      if (!/^\d+$/.test(sizeStr)) {
+        throw new Error(`invalid PAX size "${sizeStr}"`)
+      }
+      const parsed = Number(sizeStr)
+      if (!Number.isSafeInteger(parsed)) {
+        throw new Error(`PAX size out of range "${sizeStr}"`)
+      }
+      result.size = parsed
+    }
+    pos = recordEnd
+  }
+  return result
+}
+
+/**
+ * Validates and normalizes a tar entry path by stripping leading `./` prefixes
+ * and rejecting absolute paths, Windows drive prefixes, backslashes, NUL bytes,
+ * and `..` traversal segments.
+ */
+function normalizeTarPath(
+  rawPath: string,
+  options: { allowEmpty?: boolean } = {}
+): string {
+  if (rawPath.includes('\0') || rawPath.includes('\\')) {
+    throw new Error(`unsafe tar entry path "${rawPath}"`)
+  }
+  if (rawPath.startsWith('/') || /^[a-zA-Z]:/.test(rawPath)) {
+    throw new Error(`absolute tar entry path "${rawPath}" is not allowed`)
+  }
+  const parts = rawPath.split('/')
+  if (parts.includes('..')) {
+    throw new Error(`path traversal in tar entry "${rawPath}" is not allowed`)
+  }
+  while (parts.length > 0 && parts.at(-1) === '') {
+    if (!options.allowEmpty) {
+      throw new Error(`invalid tar file path "${rawPath}"`)
+    }
+    parts.pop()
+  }
+  while (parts[0] === '.') {
+    parts.shift()
+  }
+  const normalized: string[] = []
+  for (const part of parts) {
+    if (part === '') {
+      throw new Error(`invalid tar entry path "${rawPath}"`)
+    }
+    if (part === '.') {
+      continue
+    }
+    normalized.push(part)
+  }
+  if (normalized.length === 0 && !options.allowEmpty) {
+    throw new Error(`empty tar entry path "${rawPath}"`)
+  }
+  return normalized.join('/')
+}
+
+/**
+ * Walks an in-memory tar archive and extracts the regular-file entry matching
+ * `targetEntry`, rejecting path traversal, absolute paths, symlinks, hardlinks,
+ * duplicate matches, and archives missing the executable.
+ *
+ * @see https://pubs.opengroup.org/onlinepubs/9699919799/utilities/pax.html#tag_20_92_13_06
+ */
+function extractTarExecutable(
+  tar: Buffer,
+  targetEntry: string,
+  assetUrl: string
+): Buffer {
+  let expectedEntry: string
+  try {
+    expectedEntry = normalizeTarPath(targetEntry, { allowEmpty: false })
+  } catch (error) {
+    throw new CliError({
+      code: 'upgrade_failed',
+      message: `Invalid tar entry name for ${assetUrl}: ${error instanceof Error ? error.message : String(error)}.`,
+      retryable: false,
+    })
+  }
+  if (tar.length === 0 || tar.length % TAR_BLOCK_SIZE !== 0) {
+    throw new CliError({
+      code: 'upgrade_failed',
+      message: `Invalid tar archive from ${assetUrl}: archive size (${tar.length} bytes) is empty or not aligned to ${TAR_BLOCK_SIZE}-byte blocks.`,
+      retryable: false,
+    })
+  }
+
+  let matched: Buffer | undefined
+  let paxNext: { path?: string; size?: number } | undefined
+  let gnuLongName: string | undefined
+  let offset = 0
+
+  while (offset < tar.length) {
+    const header = tar.subarray(offset, offset + TAR_BLOCK_SIZE)
+    if (isZeroTarBlock(header)) {
+      if (paxNext !== undefined || gnuLongName !== undefined) {
+        throw new CliError({
+          code: 'upgrade_failed',
+          message: `Invalid tar archive from ${assetUrl}: dangling extended header before end of archive.`,
+          retryable: false,
+        })
+      }
+      break
+    }
+    if (!hasValidTarChecksum(header)) {
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Invalid tar archive from ${assetUrl}: header checksum mismatch at offset ${offset}.`,
+        retryable: false,
+      })
+    }
+    const headerSize = parseTarSize(header)
+    if (headerSize === undefined) {
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Invalid tar archive from ${assetUrl}: invalid entry size at offset ${offset}.`,
+        retryable: false,
+      })
+    }
+    const typeByte = header[156] ?? 0
+    const typeChar = String.fromCharCode(typeByte)
+    const dataStart = offset + TAR_BLOCK_SIZE
+
+    if (
+      typeChar === 'x' ||
+      typeChar === 'g' ||
+      typeChar === 'L' ||
+      typeChar === 'K'
+    ) {
+      if (typeChar === 'K') {
+        throw new CliError({
+          code: 'upgrade_failed',
+          message: `Rejected link metadata entry in tar archive from ${assetUrl}.`,
+          retryable: false,
+        })
+      }
+      if (dataStart + headerSize > tar.length) {
+        throw new CliError({
+          code: 'upgrade_failed',
+          message: `Invalid tar archive from ${assetUrl}: truncated extended header at offset ${offset}.`,
+          retryable: false,
+        })
+      }
+      const metaPadded = Math.ceil(headerSize / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE
+      if (dataStart + metaPadded > tar.length) {
+        throw new CliError({
+          code: 'upgrade_failed',
+          message: `Invalid tar archive from ${assetUrl}: truncated extended header padding at offset ${offset}.`,
+          retryable: false,
+        })
+      }
+      const payload = tar.subarray(dataStart, dataStart + headerSize)
+      if (typeChar === 'x' || typeChar === 'g') {
+        let records: { path?: string; size?: number }
+        try {
+          records = parsePaxRecords(payload)
+        } catch (error) {
+          throw new CliError({
+            code: 'upgrade_failed',
+            message: `Invalid tar archive from ${assetUrl}: ${error instanceof Error ? error.message : String(error)}.`,
+            retryable: false,
+          })
+        }
+        if (typeChar === 'x') {
+          paxNext = { ...paxNext, ...records }
+        }
+      } else {
+        gnuLongName = payload.toString('utf8').replace(/\0+$/, '')
+      }
+      offset = dataStart + metaPadded
+      continue
+    }
+
+    const nextPax = paxNext
+    const nextLongName = gnuLongName
+    paxNext = undefined
+    gnuLongName = undefined
+
+    const nameField = readTarString(header, 0, 100)
+    const magic = header.subarray(257, 263).toString('ascii')
+    const prefixField =
+      magic === 'ustar\0' || magic === 'ustar '
+        ? readTarString(header, 345, 500)
+        : ''
+    const headerName = prefixField ? `${prefixField}/${nameField}` : nameField
+    const rawName = nextPax?.path ?? nextLongName ?? headerName
+    const entrySize = nextPax?.size ?? headerSize
+
+    if (
+      !Number.isSafeInteger(entrySize) ||
+      entrySize < 0 ||
+      dataStart + entrySize > tar.length
+    ) {
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Invalid tar archive from ${assetUrl}: truncated entry "${rawName}".`,
+        retryable: false,
+      })
+    }
+    const paddedSize = Math.ceil(entrySize / TAR_BLOCK_SIZE) * TAR_BLOCK_SIZE
+    if (dataStart + paddedSize > tar.length) {
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Invalid tar archive from ${assetUrl}: truncated entry "${rawName}".`,
+        retryable: false,
+      })
+    }
+
+    if (typeChar === '1' || typeChar === '2') {
+      const kind = typeChar === '2' ? 'symlink' : 'hardlink'
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Rejected ${kind} entry "${rawName}" in tar archive from ${assetUrl}.`,
+        retryable: false,
+      })
+    }
+
+    const isDirectory =
+      typeChar === '5' ||
+      (typeByte === 0 && rawName.endsWith('/') && entrySize === 0)
+    const isRegularFile = !isDirectory && (typeChar === '0' || typeByte === 0)
+    if (!isDirectory && !isRegularFile) {
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Unsupported tar entry type "${typeChar}" for "${rawName}" in ${assetUrl}.`,
+        retryable: false,
+      })
+    }
+
+    let normalizedName: string
+    try {
+      normalizedName = normalizeTarPath(rawName, { allowEmpty: isDirectory })
+    } catch (error) {
+      throw new CliError({
+        code: 'upgrade_failed',
+        message: `Rejected unsafe tar entry in ${assetUrl}: ${error instanceof Error ? error.message : String(error)}.`,
+        retryable: false,
+      })
+    }
+
+    if (isRegularFile && normalizedName === expectedEntry) {
+      if (matched !== undefined) {
+        throw new CliError({
+          code: 'upgrade_failed',
+          message: `Duplicate executable entry "${expectedEntry}" in tar archive from ${assetUrl}.`,
+          retryable: false,
+        })
+      }
+      matched = tar.subarray(dataStart, dataStart + entrySize)
+    }
+
+    offset = dataStart + paddedSize
+  }
+
+  if (paxNext !== undefined || gnuLongName !== undefined) {
+    throw new CliError({
+      code: 'upgrade_failed',
+      message: `Invalid tar archive from ${assetUrl}: dangling extended header at end of archive.`,
+      retryable: false,
+    })
+  }
+  if (matched === undefined) {
+    throw new CliError({
+      code: 'upgrade_failed',
+      message: `Executable entry "${expectedEntry}" not found in tar archive from ${assetUrl}.`,
+      retryable: false,
+    })
+  }
+  return matched
+}
+
+/**
+ * Downloads a standalone release asset (raw binary, `.gz`, or `.tar.gz`/`.tgz`),
+ * verifies its SHA-256 checksum against the downloaded bytes before
+ * decompression, enforces {@link MAX_DECOMPRESSED_BYTES}, and atomically
  * replaces `targetPath` via a same-directory temp file and rename.
  */
 export async function replaceStandaloneBinary(params: {
   asset: ReleaseAsset
   targetPath: string
+  /** Default executable entry name when extracting `.tar.gz` archives (defaults to `basename(targetPath)`). */
+  entryName?: string
+  /** Internal override for decompressed size cap tests; defaults to {@link MAX_DECOMPRESSED_BYTES}. */
+  maxDecompressedBytes?: number
   signal?: AbortSignal
   fetch?: typeof globalThis.fetch
   onPhase?: (phase: 'download' | 'verify' | 'install') => void
 }): Promise<void> {
   const { asset, targetPath, signal, onPhase } = params
   const fetchFn = params.fetch ?? globalThis.fetch
+  const maxBytes = params.maxDecompressedBytes ?? MAX_DECOMPRESSED_BYTES
   if (!isAllowedUpdateUrl(asset.url)) {
     throw new CliError({
       code: 'upgrade_failed',
@@ -1393,6 +1879,7 @@ export async function replaceStandaloneBinary(params: {
       retryable: false,
     })
   }
+  const format = detectReleaseAssetFormat(asset)
   onPhase?.('download')
   let response: Response
   try {
@@ -1440,14 +1927,35 @@ export async function replaceStandaloneBinary(params: {
     `.${basename(targetPath)}.upgrade.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   )
   try {
-    await writeFile(tmpPath, bytes, { mode })
+    let executableBytes: Buffer
+    if (format === 'raw') {
+      executableBytes = bytes
+    } else if (format === 'gz') {
+      executableBytes = await gunzipBuffer(bytes, maxBytes, asset.url)
+    } else {
+      if (asset.entry !== undefined && typeof asset.entry !== 'string') {
+        throw new CliError({
+          code: 'upgrade_failed',
+          message: `Invalid tar entry name for ${asset.url}: expected a string.`,
+          retryable: false,
+        })
+      }
+      const tarBytes = await gunzipBuffer(bytes, maxBytes, asset.url)
+      const targetEntry =
+        asset.entry ?? params.entryName ?? basename(targetPath)
+      executableBytes = extractTarExecutable(tarBytes, targetEntry, asset.url)
+    }
+    await writeFile(tmpPath, executableBytes, { mode })
     await chmod(tmpPath, mode)
     await rename(tmpPath, targetPath)
   } catch (error) {
     await rm(tmpPath, { force: true }).catch(() => undefined)
+    if (error instanceof CliError) {
+      throw error
+    }
     throw new CliError({
       code: 'upgrade_failed',
-      message: `Could not replace ${targetPath}: ${error instanceof Error ? error.message : String(error)}`,
+      message: `Could not replace ${targetPath} from ${asset.url}: ${error instanceof Error ? error.message : String(error)}`,
       cause: error,
     })
   }
@@ -1880,6 +2388,7 @@ export function upgradeHandler(
     await replaceStandaloneBinary({
       asset,
       targetPath,
+      entryName: cli.name,
       signal: ctx.signal,
       fetch: fetchFn,
       onPhase: (phase) => {

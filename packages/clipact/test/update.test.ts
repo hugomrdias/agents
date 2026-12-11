@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import * as z from 'zod'
 import type { Env } from '../src/agent.ts'
 import {
@@ -45,8 +46,11 @@ import {
   buildExecSpawn,
   checkUpdateSuppression,
   detectInstallMethod,
+  detectReleaseAssetFormat,
   formatUpdateNotice,
+  MAX_DECOMPRESSED_BYTES,
   needsWindowsBatchShell,
+  type ReleaseAsset,
   readUpdateCacheSync,
   replaceStandaloneBinary,
   runUpdateWorker,
@@ -1949,5 +1953,565 @@ describe('skill refresh on upgrade', () => {
       () => makeCli({ npm: 'acme & calc' }),
       /must be a valid npm package name/
     )
+  })
+})
+
+/** One entry for the test tar archive builder. */
+interface TestTarEntry {
+  name: string
+  content?: Buffer | string
+  typeflag?: string
+  linkname?: string
+  prefix?: string
+}
+
+/** Builds a 512-byte ustar header block with a valid unsigned checksum. */
+function buildTarHeader(entry: {
+  name: string
+  size: number
+  typeflag: string
+  linkname?: string
+  prefix?: string
+}): Buffer {
+  const header = Buffer.alloc(512)
+  header.write(entry.name, 0, 100, 'utf8')
+  header.write('0000755\0', 100, 8, 'ascii')
+  header.write('0000000\0', 108, 8, 'ascii')
+  header.write('0000000\0', 116, 8, 'ascii')
+  header.write(
+    `${entry.size.toString(8).padStart(11, '0')}\0`,
+    124,
+    12,
+    'ascii'
+  )
+  header.write('00000000000\0', 136, 12, 'ascii')
+  header.fill(0x20, 148, 156)
+  header[156] = entry.typeflag.charCodeAt(0)
+  if (entry.linkname) {
+    header.write(entry.linkname, 157, 100, 'utf8')
+  }
+  header.write('ustar\0', 257, 6, 'ascii')
+  header.write('00', 263, 2, 'ascii')
+  if (entry.prefix) {
+    header.write(entry.prefix, 345, 155, 'utf8')
+  }
+  let sum = 0
+  for (const byte of header) {
+    sum += byte
+  }
+  header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii')
+  return header
+}
+
+/** Encodes a key/value record in PAX extended header format (`<len> <k>=<v>\n`). */
+function buildPaxRecord(key: string, value: string): Buffer {
+  const body = Buffer.from(` ${key}=${value}\n`, 'utf8')
+  let len = body.length + 1
+  while (String(len).length + body.length !== len) {
+    len = String(len).length + body.length
+  }
+  return Buffer.concat([Buffer.from(String(len), 'ascii'), body])
+}
+
+/** Builds a POSIX ustar archive buffer from the given entries. */
+function createTar(entries: TestTarEntry[]): Buffer {
+  const chunks: Buffer[] = []
+  for (const entry of entries) {
+    const content =
+      entry.content === undefined
+        ? Buffer.alloc(0)
+        : Buffer.isBuffer(entry.content)
+          ? entry.content
+          : Buffer.from(entry.content, 'utf8')
+    const typeflag = entry.typeflag ?? '0'
+    chunks.push(
+      buildTarHeader({
+        name: entry.name,
+        size: content.length,
+        typeflag,
+        linkname: entry.linkname,
+        prefix: entry.prefix,
+      })
+    )
+    if (content.length > 0) {
+      chunks.push(content)
+      const rem = content.length % 512
+      if (rem !== 0) {
+        chunks.push(Buffer.alloc(512 - rem))
+      }
+    }
+  }
+  chunks.push(Buffer.alloc(1024))
+  return Buffer.concat(chunks)
+}
+
+describe('compressed standalone release assets', () => {
+  test('detectReleaseAssetFormat honors explicit format and falls back to URL pathname suffix', () => {
+    assert.equal(
+      detectReleaseAssetFormat({
+        url: 'https://example.com/acme-darwin-arm64',
+      }),
+      'raw'
+    )
+    assert.equal(
+      detectReleaseAssetFormat({
+        url: 'https://example.com/acme-darwin-arm64.gz?token=abc#frag',
+      }),
+      'gz'
+    )
+    assert.equal(
+      detectReleaseAssetFormat({
+        url: 'https://example.com/acme-darwin-arm64.tar.gz?download=1',
+      }),
+      'tar.gz'
+    )
+    assert.equal(
+      detectReleaseAssetFormat({
+        url: 'https://example.com/acme-darwin-arm64.TGZ?download=1',
+      }),
+      'tar.gz'
+    )
+    assert.equal(
+      detectReleaseAssetFormat({
+        url: 'https://example.com/releases/download/12345',
+        format: 'gz',
+      }),
+      'gz'
+    )
+    assert.equal(
+      detectReleaseAssetFormat({
+        url: 'https://example.com/releases/download/12345',
+        format: 'tar.gz',
+      }),
+      'tar.gz'
+    )
+    assert.equal(
+      detectReleaseAssetFormat({
+        url: 'https://example.com/acme.tar.gz',
+        format: 'raw',
+      }),
+      'raw'
+    )
+    assert.throws(
+      () =>
+        detectReleaseAssetFormat({
+          url: 'https://example.com/acme.zip',
+          format: 'zip' as ReleaseAsset['format'],
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed' &&
+        /https:\/\/example\.com\/acme\.zip/.test(error.message)
+    )
+    assert.equal(MAX_DECOMPRESSED_BYTES, 256 * 1024 * 1024)
+  })
+
+  test('supports raw, .gz, .tar.gz, and .tgz standalone assets end-to-end with SHA-256 verified before decompression', async () => {
+    const binDir = join(root, 'compressed-bin')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme')
+    await writeFile(fakeBin, '#!/bin/sh\necho v1\n', { mode: 0o755 })
+
+    const platformKey = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
+
+    // 1. .gz asset (detected from URL pathname with query string)
+    const gzBinary = Buffer.from('#!/bin/sh\necho v2-gz\n')
+    const gzPayload = gzipSync(gzBinary)
+    const gzAsset: ReleaseAsset = {
+      url: 'https://example.com/releases/acme-darwin-arm64.gz?sig=123',
+      sha256: sha256(gzPayload),
+    }
+
+    const cli = makeCli({ manifestUrl: 'https://example.com/latest.json' })
+    const runUpgrade = (asset: ReleaseAsset, body: Buffer) =>
+      executeCli(cli, ['upgrade', '--json'], {
+        env,
+        stdoutTTY: false,
+        stderrTTY: false,
+        runtime: {
+          execPath: fakeBin,
+          argv1: '/$bunfs/root/acme',
+          fetch: (input) => {
+            const url = String(input)
+            if (url.endsWith('/latest.json')) {
+              return Promise.resolve(
+                new Response(
+                  JSON.stringify({
+                    version: '2.0.0',
+                    platforms: { [platformKey]: asset },
+                  })
+                )
+              )
+            }
+            return Promise.resolve(new Response(new Uint8Array(body)))
+          },
+        },
+      })
+
+    const gzRes = await runUpgrade(gzAsset, gzPayload)
+    assert.equal(gzRes.exitCode, 0)
+    assert.equal(
+      (assertContract(gzRes).data as { status: string }).status,
+      'upgraded'
+    )
+    assert.equal(await readFile(fakeBin, 'utf8'), '#!/bin/sh\necho v2-gz\n')
+    assert.equal((await stat(fakeBin)).mode & 0o100, 0o100)
+    assert.deepEqual(await readdir(binDir), ['acme'])
+
+    // 2. Explicit format: 'gz' on an extensionless redirect/blob URL
+    const gzExplicitBinary = Buffer.from('#!/bin/sh\necho v2-gz-explicit\n')
+    const gzExplicitPayload = gzipSync(gzExplicitBinary)
+    await replaceStandaloneBinary({
+      asset: {
+        url: 'https://example.com/blobs/abc123',
+        sha256: sha256(gzExplicitPayload),
+        format: 'gz',
+      },
+      targetPath: fakeBin,
+      fetch: () =>
+        Promise.resolve(new Response(new Uint8Array(gzExplicitPayload))),
+    })
+    assert.equal(
+      await readFile(fakeBin, 'utf8'),
+      '#!/bin/sh\necho v2-gz-explicit\n'
+    )
+
+    // 3. .tar.gz with default cli.name entry ('./acme') alongside directory and README
+    const tarGzBinary = Buffer.from('#!/bin/sh\necho v2-targz\n')
+    const tarGzPayload = gzipSync(
+      createTar([
+        { name: './', typeflag: '5' },
+        { name: './README.md', content: 'hello\n' },
+        { name: './acme', content: tarGzBinary },
+      ])
+    )
+    const tarGzRes = await runUpgrade(
+      {
+        url: 'https://example.com/releases/acme-2.0.0.tar.gz?dl=1',
+        sha256: sha256(tarGzPayload),
+      },
+      tarGzPayload
+    )
+    assert.equal(tarGzRes.exitCode, 0)
+    assert.equal(await readFile(fakeBin, 'utf8'), '#!/bin/sh\necho v2-targz\n')
+    assert.deepEqual(await readdir(binDir), ['acme'])
+
+    // 4. .tgz with explicit nested entry override (normalized with leading ./)
+    const tgzBinary = Buffer.from('#!/bin/sh\necho v2-tgz-nested\n')
+    const tgzPayload = gzipSync(
+      createTar([
+        { name: 'acme-2.0.0/', typeflag: '5' },
+        { name: 'acme-2.0.0/bin/', typeflag: '5' },
+        { name: 'acme-2.0.0/bin/acme-cli', content: tgzBinary },
+      ])
+    )
+    const tgzRes = await runUpgrade(
+      {
+        url: 'https://example.com/releases/acme-2.0.0.tgz',
+        sha256: sha256(tgzPayload),
+        entry: './acme-2.0.0/bin/acme-cli',
+      },
+      tgzPayload
+    )
+    assert.equal(tgzRes.exitCode, 0)
+    assert.equal(
+      await readFile(fakeBin, 'utf8'),
+      '#!/bin/sh\necho v2-tgz-nested\n'
+    )
+
+    // 5. .tar.gz with PAX global ('g'), PAX per-file ('x', including macOS xattr and path), and GNU LongName ('L')
+    const paxBinary = Buffer.from('#!/bin/sh\necho v2-pax\n')
+    const longDir = 'a'.repeat(80)
+    const paxEntryPath = `${longDir}/acme`
+    const paxPayload = gzipSync(
+      createTar([
+        {
+          name: 'pax_global_header',
+          typeflag: 'g',
+          content: buildPaxRecord('comment', 'release-2.0.0'),
+        },
+        {
+          name: 'PaxHeader/acme',
+          typeflag: 'x',
+          content: Buffer.concat([
+            buildPaxRecord('mtime', '1700000000.123'),
+            buildPaxRecord('LIBARCHIVE.xattr.com.apple.provenance', 'opaque'),
+            buildPaxRecord('path', paxEntryPath),
+          ]),
+        },
+        { name: 'truncated-name', content: paxBinary },
+        {
+          name: '././@LongLink',
+          typeflag: 'L',
+          content: `${'b'.repeat(110)}/README.md\0`,
+        },
+        { name: 'truncated-readme', content: 'docs\n' },
+      ])
+    )
+    await replaceStandaloneBinary({
+      asset: {
+        url: 'https://example.com/releases/acme-pax.tar.gz',
+        sha256: sha256(paxPayload),
+        entry: paxEntryPath,
+      },
+      targetPath: fakeBin,
+      fetch: () => Promise.resolve(new Response(new Uint8Array(paxPayload))),
+    })
+    assert.equal(await readFile(fakeBin, 'utf8'), '#!/bin/sh\necho v2-pax\n')
+
+    // 6. Checksum mismatch is checked BEFORE decompression (even on corrupt gzip bytes)
+    const corruptBytes = Buffer.from('not-gzip-at-all')
+    const mismatchRes = await runUpgrade(
+      {
+        url: 'https://example.com/releases/acme.tar.gz',
+        sha256: 'a'.repeat(64),
+      },
+      corruptBytes
+    )
+    assert.equal(mismatchRes.exitCode, 1)
+    assert.equal(
+      (assertContract(mismatchRes).error as { code: string }).code,
+      'checksum_mismatch'
+    )
+    assert.equal(await readFile(fakeBin, 'utf8'), '#!/bin/sh\necho v2-pax\n')
+    assert.deepEqual(await readdir(binDir), ['acme'])
+  })
+
+  test('rejects missing entry, duplicate entry, path traversal, absolute path, symlink, hardlink, and corrupt archives', async () => {
+    const binDir = join(root, 'tar-security-bin')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme')
+    const original = '#!/bin/sh\necho original\n'
+    await writeFile(fakeBin, original, { mode: 0o755 })
+
+    const expectUpgradeFailed = async (
+      asset: Omit<ReleaseAsset, 'sha256'>,
+      payload: Buffer,
+      pattern: RegExp
+    ) => {
+      await assert.rejects(
+        () =>
+          replaceStandaloneBinary({
+            asset: { ...asset, sha256: sha256(payload) },
+            targetPath: fakeBin,
+            entryName: 'acme',
+            fetch: () => Promise.resolve(new Response(new Uint8Array(payload))),
+          }),
+        (error: unknown) =>
+          error instanceof Error &&
+          'code' in error &&
+          (error as { code: string }).code === 'upgrade_failed' &&
+          error.message.includes(asset.url) &&
+          pattern.test(error.message)
+      )
+      assert.equal(await readFile(fakeBin, 'utf8'), original)
+      assert.deepEqual(await readdir(binDir), ['acme'])
+    }
+
+    // Missing executable entry
+    await expectUpgradeFailed(
+      { url: 'https://example.com/missing.tar.gz' },
+      gzipSync(createTar([{ name: 'other-bin', content: 'hello' }])),
+      /not found/
+    )
+
+    // Duplicate matching entry
+    await expectUpgradeFailed(
+      { url: 'https://example.com/duplicate.tar.gz' },
+      gzipSync(
+        createTar([
+          { name: 'acme', content: 'first' },
+          { name: './acme', content: 'second' },
+        ])
+      ),
+      /Duplicate executable entry/
+    )
+
+    // Path traversal (even when a valid acme entry is also present)
+    await expectUpgradeFailed(
+      { url: 'https://example.com/traversal.tar.gz' },
+      gzipSync(
+        createTar([
+          { name: 'acme', content: 'valid' },
+          { name: '../escaped', content: 'evil' },
+        ])
+      ),
+      /traversal/
+    )
+
+    // Path traversal via PAX extended header
+    await expectUpgradeFailed(
+      { url: 'https://example.com/pax-traversal.tar.gz' },
+      gzipSync(
+        createTar([
+          {
+            name: 'PaxHeader/x',
+            typeflag: 'x',
+            content: buildPaxRecord('path', 'sub/../../evil'),
+          },
+          { name: 'acme', content: 'evil' },
+        ])
+      ),
+      /traversal/
+    )
+
+    // Absolute path entry
+    await expectUpgradeFailed(
+      { url: 'https://example.com/absolute.tar.gz' },
+      gzipSync(createTar([{ name: '/usr/local/bin/acme', content: 'evil' }])),
+      /absolute/i
+    )
+
+    // Symlink entry (even alongside a valid regular file)
+    await expectUpgradeFailed(
+      { url: 'https://example.com/symlink.tar.gz' },
+      gzipSync(
+        createTar([
+          { name: 'acme', content: 'valid' },
+          { name: 'link', typeflag: '2', linkname: '/etc/passwd' },
+        ])
+      ),
+      /symlink/
+    )
+
+    // Symlink with the target executable's name
+    await expectUpgradeFailed(
+      { url: 'https://example.com/symlink-target.tar.gz' },
+      gzipSync(
+        createTar([{ name: 'acme', typeflag: '2', linkname: '/bin/sh' }])
+      ),
+      /symlink/
+    )
+
+    // Hardlink entry
+    await expectUpgradeFailed(
+      { url: 'https://example.com/hardlink.tar.gz' },
+      gzipSync(
+        createTar([
+          { name: 'acme', content: 'valid' },
+          { name: 'hard', typeflag: '1', linkname: 'acme' },
+        ])
+      ),
+      /hardlink/
+    )
+
+    // Invalid manifest entry containing path traversal
+    await expectUpgradeFailed(
+      { url: 'https://example.com/bad-entry.tar.gz', entry: '../acme' },
+      gzipSync(createTar([{ name: 'acme', content: 'valid' }])),
+      /Invalid tar entry name/
+    )
+
+    // Corrupt gzip payload
+    await expectUpgradeFailed(
+      { url: 'https://example.com/corrupt.gz' },
+      Buffer.from('not valid gzip bytes'),
+      /Could not decompress/
+    )
+
+    // Valid gzip wrapping non-tar bytes
+    await expectUpgradeFailed(
+      { url: 'https://example.com/not-a-tar.tar.gz' },
+      gzipSync(Buffer.from('plain text instead of tar')),
+      /Invalid tar archive/
+    )
+  })
+
+  test('enforces decompressed size cap for .gz and .tar.gz and cleans up temp files on failure', async () => {
+    const binDir = join(root, 'cap-bin')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme')
+    const original = '#!/bin/sh\necho original\n'
+    await writeFile(fakeBin, original, { mode: 0o755 })
+
+    // Oversized .gz payload (e.g., decompression bomb)
+    const oversizedGz = gzipSync(Buffer.alloc(2048, 0x41))
+    await assert.rejects(
+      () =>
+        replaceStandaloneBinary({
+          asset: {
+            url: 'https://example.com/bomb.gz',
+            sha256: sha256(oversizedGz),
+          },
+          targetPath: fakeBin,
+          maxDecompressedBytes: 1024,
+          fetch: () =>
+            Promise.resolve(new Response(new Uint8Array(oversizedGz))),
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed' &&
+        /https:\/\/example\.com\/bomb\.gz/.test(error.message) &&
+        /1024-byte limit/.test(error.message)
+    )
+    assert.equal(await readFile(fakeBin, 'utf8'), original)
+    assert.deepEqual(await readdir(binDir), ['acme'])
+
+    // Oversized .tar.gz payload
+    const oversizedTarGz = gzipSync(
+      createTar([{ name: 'acme', content: Buffer.alloc(2048, 0x42) }])
+    )
+    await assert.rejects(
+      () =>
+        replaceStandaloneBinary({
+          asset: {
+            url: 'https://example.com/bomb.tar.gz',
+            sha256: sha256(oversizedTarGz),
+          },
+          targetPath: fakeBin,
+          entryName: 'acme',
+          maxDecompressedBytes: 1024,
+          fetch: () =>
+            Promise.resolve(new Response(new Uint8Array(oversizedTarGz))),
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed' &&
+        /https:\/\/example\.com\/bomb\.tar\.gz/.test(error.message) &&
+        /1024-byte limit/.test(error.message)
+    )
+    assert.equal(await readFile(fakeBin, 'utf8'), original)
+    assert.deepEqual(await readdir(binDir), ['acme'])
+
+    // Exact cap succeeds
+    const exactPayload = Buffer.alloc(1024, 0x43)
+    const exactGz = gzipSync(exactPayload)
+    await replaceStandaloneBinary({
+      asset: {
+        url: 'https://example.com/exact.gz',
+        sha256: sha256(exactGz),
+      },
+      targetPath: fakeBin,
+      maxDecompressedBytes: 1024,
+      fetch: () => Promise.resolve(new Response(new Uint8Array(exactGz))),
+    })
+    assert.deepEqual(await readFile(fakeBin), exactPayload)
+    assert.deepEqual(await readdir(binDir), ['acme'])
+
+    // Temp file created during install is removed if atomic rename fails
+    const failDir = join(root, 'rename-fail')
+    const dirTarget = join(failDir, 'acme')
+    await mkdir(dirTarget, { recursive: true })
+    const validGz = gzipSync(Buffer.from('#!/bin/sh\necho ok\n'))
+    await assert.rejects(
+      () =>
+        replaceStandaloneBinary({
+          asset: {
+            url: 'https://example.com/ok.gz',
+            sha256: sha256(validGz),
+          },
+          targetPath: dirTarget,
+          fetch: () => Promise.resolve(new Response(new Uint8Array(validGz))),
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed' &&
+        /https:\/\/example\.com\/ok\.gz/.test(error.message)
+    )
+    assert.deepEqual(await readdir(failDir), ['acme'])
   })
 })
