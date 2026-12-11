@@ -27,21 +27,21 @@ skills/
 
 The build writes:
 
-| Output path | Contents |
-| --- | --- |
-| `.well-known/agent-skills/index.json` | The discovery index, v0.2.0, with each skill's type and SHA-256 digest. URLs are relative to the index |
-| `.well-known/agent-skills/<name>/SKILL.md` | A skill that has only `SKILL.md`, listed as `skill-md` |
-| `.well-known/agent-skills/<name>.tar.gz` | A skill with more files, listed as `archive` |
+| Output path                                | Contents                                                                                               |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `.well-known/agent-skills/index.json`      | The discovery index, v0.2.0, with each skill's type and SHA-256 digest. URLs are relative to the index |
+| `.well-known/agent-skills/<name>/SKILL.md` | A skill that has only `SKILL.md`, listed as `skill-md`                                                 |
+| `.well-known/agent-skills/<name>.tar.gz`   | A skill with more files, listed as `archive`                                                           |
 
 The dev server serves the same paths, answers `404` for any other path under the prefix, and picks up added, changed, and deleted skills without a restart.
 
 ## Options
 
-| Option | Default | Description |
-| --- | --- | --- |
-| `dir` | Required | Directory with one directory per skill |
-| `base` | Site root | Path under Vite's `base` where `.well-known/agent-skills/` goes, such as `docs/`. Clients look for the index under the URL they are given first, then at the origin's root |
-| `environment` | `client` | Vite environment whose build output gets the files. In an SSR app, this is the output the host serves as static files |
+| Option        | Default   | Description                                                                                                                                                                |
+| ------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dir`         | Required  | Directory with one directory per skill                                                                                                                                     |
+| `base`        | Site root | Path under Vite's `base` where `.well-known/agent-skills/` goes, such as `docs/`. Clients look for the index under the URL they are given first, then at the origin's root |
+| `environment` | `client`  | Vite environment whose build output gets the files. In an SSR app, this is the output the host serves as static files                                                      |
 
 ## Validation
 

@@ -56,8 +56,17 @@ export const put = defineCommand({
   examples: ['acme artifacts put ./report.pdf'],
   input: z.strictObject({
     path: z.string().describe('File to publish'),
-    copies: z.number().int().min(1).max(5).default(2).describe('Committed copies'),
-    network: z.enum(['mainnet', 'calibration']).default('calibration').describe('Target network'),
+    copies: z
+      .number()
+      .int()
+      .min(1)
+      .max(5)
+      .default(2)
+      .describe('Committed copies'),
+    network: z
+      .enum(['mainnet', 'calibration'])
+      .default('calibration')
+      .describe('Target network'),
     privateKey: z.string().describe('Signing key'),
   }),
   positionals: ['path'],
@@ -65,13 +74,20 @@ export const put = defineCommand({
   secrets: ['privateKey'],
   output: z.object({ ref: z.string(), url: z.url() }),
   errors: ['insufficient_funds'],
-  confirm: (input) => (input.network === 'mainnet' ? `Spends mainnet funds for ${input.copies} copies.` : undefined),
+  confirm: (input) =>
+    input.network === 'mainnet'
+      ? `Spends mainnet funds for ${input.copies} copies.`
+      : undefined,
   dryRun: true,
   handler: () => import('./put.run.js'),
 })
 
 export const commands = [
-  defineGroup({ name: 'artifacts', description: 'Publish and manage artifacts', commands: [put] }),
+  defineGroup({
+    name: 'artifacts',
+    description: 'Publish and manage artifacts',
+    commands: [put],
+  }),
 ]
 ```
 
@@ -91,7 +107,9 @@ export default defineHandler(put, async (ctx) => {
     throw new CliError({
       code: 'insufficient_funds',
       message: 'The payer cannot cover the lockup.',
-      next: [{ by: 'user', command: 'acme auth fund', description: 'Add funds' }],
+      next: [
+        { by: 'user', command: 'acme auth fund', description: 'Add funds' },
+      ],
     })
   }
   return ctx.ok({ ref, url: `https://example.com/${ref}` }) // typed from the output schema
@@ -110,7 +128,9 @@ defineCli({
   commands,
   mapError: () => import('./map-error.js'),
   errors: {
-    insufficient_funds: { description: 'The payer cannot cover the storage lockup.' },
+    insufficient_funds: {
+      description: 'The payer cannot cover the storage lockup.',
+    },
   },
 }).run()
 ```
@@ -139,26 +159,44 @@ $ ACME_PRIVATE_KEY=… acme artifacts put ./report.pdf --json
 Every invocation produces one result object with exactly one of `data` and `error`, then optional `next` steps, and no other top-level keys:
 
 ```json
-{"data":{"ref":"ref-2","url":"https://example.com/a"},"next":[{"by":"agent","command":"acme artifacts get ref-2","description":"Inspect it"}]}
+{
+  "data": { "ref": "ref-2", "url": "https://example.com/a" },
+  "next": [
+    {
+      "by": "agent",
+      "command": "acme artifacts get ref-2",
+      "description": "Inspect it"
+    }
+  ]
+}
 ```
 
 ```json
-{"error":{"code":"insufficient_funds","message":"The payer cannot cover the lockup.","retryable":false},"next":[{"by":"user","command":"acme auth fund","description":"Add funds"}]}
+{
+  "error": {
+    "code": "insufficient_funds",
+    "message": "The payer cannot cover the lockup.",
+    "retryable": false
+  },
+  "next": [
+    { "by": "user", "command": "acme auth fund", "description": "Add funds" }
+  ]
+}
 ```
 
-| Key | Meaning |
-| --- | --- |
-| `data` | The value passed to `ctx.ok()`, on success only. It is an object, or an array when the `output` schema says so. It is `{}` when the handler passes nothing. |
+| Key     | Meaning                                                                                                                                                           |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `data`  | The value passed to `ctx.ok()`, on success only. It is an object, or an array when the `output` schema says so. It is `{}` when the handler passes nothing.       |
 | `error` | `{ code, message, retryable, retryAfterSeconds?, details? }`, on failure only. A failed command returns no `data`. Recovery context goes in `details` and `next`. |
-| `next` | Optional follow-up steps. The agent can run a `by: "agent"` step itself. A `by: "user"` step needs a human, so the agent stops and relays it. |
+| `next`  | Optional follow-up steps. The agent can run a `by: "agent"` step itself. A `by: "user"` step needs a human, so the agent stops and relays it.                     |
 
 Each mode sends output to these streams:
 
-| | Machine mode (`json`) | Human mode (`human`) |
-| --- | --- | --- |
-| stdout | The result as one compact JSON line, written once, after all stderr output | The formatted result on success. Nothing on failure. |
-| stderr | A one-line summary on failure, plus progress, logs, and `--debug` output | Errors, issue lists, usage, `Next:` steps, progress, and logs |
-| Exit code | `0` with `data`, `1` with `error` | Same |
+|           | Machine mode (`json`)                                                      | Human mode (`human`)                                          |
+| --------- | -------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| stdout    | The result as one compact JSON line, written once, after all stderr output | The formatted result on success. Nothing on failure.          |
+| stderr    | A one-line summary on failure, plus progress, logs, and `--debug` output   | Errors, issue lists, usage, `Next:` steps, progress, and logs |
+| Exit code | `0` with `data`, `1` with `error`                                          | Same                                                          |
 
 The CLI sets `process.exitCode` instead of calling `process.exit()`, so piped output is never truncated. The one exception is a closed stdout pipe, such as `acme … | head`. The CLI then exits with code `0` and writes nothing more.
 
@@ -187,14 +225,14 @@ clipact detects an agent from `AI_AGENT` and `AGENT` first. Their value is the a
 
 Detection changes presentation only:
 
-| Behavior | Human | Agent |
-| --- | --- | --- |
-| Default format | `human` on a terminal | `json`, even in a PTY |
-| Color and status lines | On a TTY, respecting `NO_COLOR` and `FORCE_COLOR` | Off |
-| Prompts | When stdin and stdout are TTYs and neither an agent nor `CI` is detected | Never |
-| Help | Narrative, with global flags | Examples first, then output fields, error codes, side effects, and a pointer to `schema` |
-| Usage errors | Usage line on stderr. A missing subcommand gets the group's help. | Full command help on stderr, then the JSON result. An unknown or missing subcommand gets the group's help. |
-| Progress | Rewritten status line, with the elapsed time once it stays quiet | A plain line for every event, repeated with its elapsed time after 15 s of quiet and then every 30 s |
+| Behavior               | Human                                                                    | Agent                                                                                                      |
+| ---------------------- | ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Default format         | `human` on a terminal                                                    | `json`, even in a PTY                                                                                      |
+| Color and status lines | On a TTY, respecting `NO_COLOR` and `FORCE_COLOR`                        | Off                                                                                                        |
+| Prompts                | When stdin and stdout are TTYs and neither an agent nor `CI` is detected | Never                                                                                                      |
+| Help                   | Narrative, with global flags                                             | Examples first, then output fields, error codes, side effects, and a pointer to `schema`                   |
+| Usage errors           | Usage line on stderr. A missing subcommand gets the group's help.        | Full command help on stderr, then the JSON result. An unknown or missing subcommand gets the group's help. |
+| Progress               | Rewritten status line, with the elapsed time once it stays quiet         | A plain line for every event, repeated with its elapsed time after 15 s of quiet and then every 30 s       |
 
 Detection never changes permissions, confirmations, exit codes, the JSON shape, or which operation runs.
 
@@ -211,14 +249,14 @@ A command declares one object schema for everything it accepts. clipact reads va
 
 Before validation, clipact converts each command-line string to the field's JSON Schema type:
 
-| Field type | Command line | Environment variable |
-| --- | --- | --- |
-| `string`, enum | As given | As given |
-| `number`, `integer` | Decimal only, such as `3`, `-1.5`, or `2e3`. Any other value, such as `0x10`, ` 5`, or an empty string, stays a string, and the schema rejects it. | Same |
-| `boolean` | `--force`, `--no-force`, `--force=true\|false\|1\|0` | `true`, `false`, `1`, `0` |
-| `array` | Repeat the flag (`--tag a --tag b`), or use a variadic last positional | Comma-separated |
-| `object` | JSON (`--meta '{"a":1}'`) | JSON |
-| Union of several types | As given | As given |
+| Field type             | Command line                                                                                                                                       | Environment variable      |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `string`, enum         | As given                                                                                                                                           | As given                  |
+| `number`, `integer`    | Decimal only, such as `3`, `-1.5`, or `2e3`. Any other value, such as `0x10`, ` 5`, or an empty string, stays a string, and the schema rejects it. | Same                      |
+| `boolean`              | `--force`, `--no-force`, `--force=true\|false\|1\|0`                                                                                               | `true`, `false`, `1`, `0` |
+| `array`                | Repeat the flag (`--tag a --tag b`), or use a variadic last positional                                                                             | Comma-separated           |
+| `object`               | JSON (`--meta '{"a":1}'`)                                                                                                                          | JSON                      |
+| Union of several types | As given                                                                                                                                           | As given                  |
 
 clipact checks these positional rules when a command is first resolved:
 
@@ -239,13 +277,38 @@ acme: --entri: Unknown flag; did you mean --entry? (and 3 more).
 ```
 
 ```json
-{"error":{"code":"invalid_input","message":"--entri: Unknown flag; did you mean --entry? (and 3 more).","retryable":false,"details":[{"path":"--entri","source":"flag","message":"Unknown flag; did you mean --entry?"},{"path":"path","message":"Required; pass <path> or --path"},{"path":"copies","source":"flag","message":"Too big: expected number to be <=5"},{"path":"privateKey","message":"Required; set ACME_PRIVATE_KEY"}]}}
+{
+  "error": {
+    "code": "invalid_input",
+    "message": "--entri: Unknown flag; did you mean --entry? (and 3 more).",
+    "retryable": false,
+    "details": [
+      {
+        "path": "--entri",
+        "source": "flag",
+        "message": "Unknown flag; did you mean --entry?"
+      },
+      { "path": "path", "message": "Required; pass <path> or --path" },
+      {
+        "path": "copies",
+        "source": "flag",
+        "message": "Too big: expected number to be <=5"
+      },
+      { "path": "privateKey", "message": "Required; set ACME_PRIVATE_KEY" }
+    ]
+  }
+}
 ```
 
 When a value is not a member of a field's `enum`, or of the `enum` of an array field's items, the issue lists the allowed values in `expected`. clipact reads them from the field's JSON Schema, so this works with any schema library:
 
 ```json
-{"path":"network","source":"flag","message":"Invalid option: expected one of \"mainnet\"|\"calibration\"","expected":["mainnet","calibration"]}
+{
+  "path": "network",
+  "source": "flag",
+  "message": "Invalid option: expected one of \"mainnet\"|\"calibration\"",
+  "expected": ["mainnet", "calibration"]
+}
 ```
 
 `--debug` prints the source of each value on stderr before the handler runs:
@@ -306,11 +369,11 @@ When a setting also needs a flag, declare it as an input field of each command i
 
 Every CLI has one folder for the files it keeps between runs, named after the CLI:
 
-| OS | Folder |
-| --- | --- |
-| macOS | `~/Library/Application Support/acme` |
+| OS                      | Folder                                               |
+| ----------------------- | ---------------------------------------------------- |
+| macOS                   | `~/Library/Application Support/acme`                 |
 | Linux and other systems | `$XDG_DATA_HOME/acme`, default `~/.local/share/acme` |
-| Windows | `%LOCALAPPDATA%\acme` |
+| Windows                 | `%LOCALAPPDATA%\acme`                                |
 
 `<PREFIX>_CONFIG_DIR` replaces it with an absolute path. A relative path is `invalid_input` and an empty value counts as unset, so the folder never depends on the working directory. `XDG_DATA_HOME` counts only outside macOS and Windows, and only when it is absolute.
 
@@ -325,10 +388,10 @@ The folder holds three kinds of files:
 
 `await ctx.storage()` reports where the folder is and what decided it, such as for a `doctor` command. It reads the invocation's environment, so tests that pass `env` to `invoke` get the same answer, and it never touches the disk or throws:
 
-| Field | Value |
-| --- | --- |
-| `dir` | The folder, or `undefined` when there is none. |
-| `source` | `env` when `<PREFIX>_CONFIG_DIR` set the folder, otherwise `default`. |
+| Field      | Value                                                                                           |
+| ---------- | ----------------------------------------------------------------------------------------------- |
+| `dir`      | The folder, or `undefined` when there is none.                                                  |
+| `source`   | `env` when `<PREFIX>_CONFIG_DIR` set the folder, otherwise `default`.                           |
 | `variable` | `<PREFIX>_CONFIG_DIR` for `env`, `XDG_DATA_HOME` when it set the default, and absent otherwise. |
 
 For settings and state the CLI saves, such as a login or a default network, define a store. It is one JSON file read and written with [iso-conf](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-conf):
@@ -361,12 +424,12 @@ clipact handles the store this way:
 
 ### Side effects and confirmation
 
-| Property | Effect |
-| --- | --- |
-| `readOnly: true` | The command changes no state. Implies `idempotent`. Cannot be combined with `confirm`. |
-| `idempotent: true` | Repeating the command with the same input has no additional effect. |
-| `confirm` | A reason string, or a function of the validated input that returns one or `undefined`. |
-| `dryRun: true` | Accepts `--dry-run` and sets `ctx.dryRun`. The handler must then skip side effects. |
+| Property           | Effect                                                                                 |
+| ------------------ | -------------------------------------------------------------------------------------- |
+| `readOnly: true`   | The command changes no state. Implies `idempotent`. Cannot be combined with `confirm`. |
+| `idempotent: true` | Repeating the command with the same input has no additional effect.                    |
+| `confirm`          | A reason string, or a function of the validated input that returns one or `undefined`. |
+| `dryRun: true`     | Accepts `--dry-run` and sets `ctx.dryRun`. The handler must then skip side effects.    |
 
 When `confirm` returns a reason and the command line has neither `--yes` nor `--dry-run`, the result depends on who is running the command:
 
@@ -374,7 +437,21 @@ When `confirm` returns a reason and the command line has neither `--yes` nor `--
 - Otherwise, the command fails without side effects. Its `next` step repeats the exact command line with `--yes`, shell-quoted and placed before any `--`:
 
 ```json
-{"error":{"code":"confirmation_required","message":"Spends mainnet funds for 2 copies. Confirm with --yes.","retryable":false,"details":{"reason":"Spends mainnet funds for 2 copies."}},"next":[{"by":"user","command":"acme artifacts put a.txt --yes","description":"Approve this action, then run it with --yes"}]}
+{
+  "error": {
+    "code": "confirmation_required",
+    "message": "Spends mainnet funds for 2 copies. Confirm with --yes.",
+    "retryable": false,
+    "details": { "reason": "Spends mainnet funds for 2 copies." }
+  },
+  "next": [
+    {
+      "by": "user",
+      "command": "acme artifacts put a.txt --yes",
+      "description": "Approve this action, then run it with --yes"
+    }
+  ]
+}
 ```
 
 Agent detection never skips the confirmation. `--yes` is an unknown flag on a command without `confirm`, and `--dry-run` is an unknown flag on a command without `dryRun`.
@@ -389,7 +466,13 @@ if (!token) {
   throw new CliError({
     code: 'auth_required',
     message: 'No token was entered.',
-    next: [{ by: 'user', command: 'acme auth login', description: 'Run from an interactive terminal to paste a token' }],
+    next: [
+      {
+        by: 'user',
+        command: 'acme auth login',
+        description: 'Run from an interactive terminal to paste a token',
+      },
+    ],
   })
 }
 ```
@@ -409,7 +492,9 @@ Declare every error code once, in the `errors` registry of `defineCli`. Give eac
 defineCli({
   // …
   errors: {
-    insufficient_funds: { description: 'The payer cannot cover the storage lockup.' },
+    insufficient_funds: {
+      description: 'The payer cannot cover the storage lockup.',
+    },
     file_not_found: {
       description: 'A file to publish does not exist.',
       details: z.array(z.object({ path: z.string(), message: z.string() })),
@@ -420,18 +505,18 @@ defineCli({
 
 Throw a `CliError` for an expected failure. In strict mode, clipact checks that the command declares the code and that `details` matches the registry's schema for it. `assertDefinitions` checks that every declared code is in the registry. `defineCli` throws a `TypeError` for a registry entry that redefines a built-in code, and exposes the full registry as `cli.errors`.
 
-| Code | Raised by | `retryable` |
-| --- | --- | --- |
-| `invalid_input` | Parsing, validation, unknown or missing commands, and invalid framework flags or variables | `false` |
-| `confirmation_required` | The confirmation | `false` |
-| `interrupted` | SIGINT, SIGTERM, SIGHUP | `true` only for `readOnly` or `idempotent` commands |
-| `internal_error` | Anything unexpected | `false` |
-| `rate_limited`, `service_unavailable`, `timeout` | Handlers | Default `true` only for `readOnly` or `idempotent` commands |
-| `skill_conflict` | `skills install`, when `skills` is configured (see [Agent skills](#agent-skills)) | `false` |
-| `state_unwritable` | `ctx.dir()`, store writes, `telemetry enable`, and `telemetry disable` (see [Storage](#storage)) | `false` |
-| `config_invalid` | Reading a store file that is corrupt or fails its schema (see [Storage](#storage)) | `false` |
-| `upgrade_unsupported`, `upgrade_failed`, `checksum_mismatch` | `upgrade`, when `update` is configured (see [Updates](#updates)) | `false` |
-| Your codes | Handlers | Default `false` |
+| Code                                                         | Raised by                                                                                        | `retryable`                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
+| `invalid_input`                                              | Parsing, validation, unknown or missing commands, and invalid framework flags or variables       | `false`                                                     |
+| `confirmation_required`                                      | The confirmation                                                                                 | `false`                                                     |
+| `interrupted`                                                | SIGINT, SIGTERM, SIGHUP                                                                          | `true` only for `readOnly` or `idempotent` commands         |
+| `internal_error`                                             | Anything unexpected                                                                              | `false`                                                     |
+| `rate_limited`, `service_unavailable`, `timeout`             | Handlers                                                                                         | Default `true` only for `readOnly` or `idempotent` commands |
+| `skill_conflict`                                             | `skills install`, when `skills` is configured (see [Agent skills](#agent-skills))                | `false`                                                     |
+| `state_unwritable`                                           | `ctx.dir()`, store writes, `telemetry enable`, and `telemetry disable` (see [Storage](#storage)) | `false`                                                     |
+| `config_invalid`                                             | Reading a store file that is corrupt or fails its schema (see [Storage](#storage))               | `false`                                                     |
+| `upgrade_unsupported`, `upgrade_failed`, `checksum_mismatch` | `upgrade`, when `update` is configured (see [Updates](#updates))                                 | `false`                                                     |
+| Your codes                                                   | Handlers                                                                                         | Default `false`                                             |
 
 An explicit `retryable` always wins. clipact never retries. Handlers and SDKs own request-level retries and backoff, and a handler sets `retryable: true` only when the same command is safe to run again.
 
@@ -463,34 +548,102 @@ A mistake in a definition or a handler module also becomes `internal_error`. Exa
 - clipact aborts `ctx.signal` on the first SIGINT, SIGTERM, or SIGHUP. Pass it to `fetch`, timers, child processes, and SDK calls. When the handler rejects after the abort, the CLI writes an `interrupted` result with the latest checkpoint's `next` steps. It then re-raises the signal, so the shell sees `130`, `143`, or `129`:
 
 ```json
-{"error":{"code":"interrupted","message":"Interrupted by SIGTERM.","retryable":false},"next":[{"by":"agent","command":"acme operations resume op_1","description":"Resume the operation"}]}
+{
+  "error": {
+    "code": "interrupted",
+    "message": "Interrupted by SIGTERM.",
+    "retryable": false
+  },
+  "next": [
+    {
+      "by": "agent",
+      "command": "acme operations resume op_1",
+      "description": "Resume the operation"
+    }
+  ]
+}
 ```
 
 clipact registers its signal listeners with `process.once`, so a second signal ends the process at once. Save operation state as the work progresses, not in a signal handler. Agent harnesses send SIGKILL 50 to 200 ms after SIGTERM.
 
 ### Help and discovery
 
-| Command | Output |
-| --- | --- |
-| `acme --version` | The version, on stdout |
-| `acme --help`, `acme <group> --help` | Every command below that point, with descriptions. Root help also has an **Environment** section: each [global](#globals), then `<PREFIX>_OUTPUT`, `<PREFIX>_AGENT`, `<PREFIX>_CONFIG_DIR`, `<PREFIX>_TELEMETRY` with [telemetry](#telemetry), and `<PREFIX>_NO_UPDATE_NOTIFIER` with [updates](#updates). |
-| `acme <command> --help` | Usage, arguments, flags with defaults and variables, secrets, examples, and side effects. With globals, a line points to root help for them. |
-| `acme schema --list` | `data` is `{ name, version, commands: [{ command, description, readOnly, idempotent, confirm, dryRun }], env, globals, result }`. `env` is `{ output, agent, telemetry, config, noUpdateNotifier }`, the framework variable names. `globals` is `{ env, secrets, input }`, as in `schema <command>`, and only appears when the CLI has globals. `env` and `globals` appear only for the root. `result` is the JSON Schema of the result envelope. |
-| `acme schema <command>` | `data` is `{ command, description, examples, positionals, env, secrets, readOnly, idempotent, confirm, dryRun, input, output, errors }`. `input` and `output` are JSON Schema 2020-12, and `output` describes `data`. `errors` maps each code to `{ description, details }`. `confirm` is `null`, `{ when: 'always', reason }`, or `{ when: 'conditional' }`. |
-| `acme completion <bash\|zsh\|fish>` | A shell completion script, on stdout in every mode (see [Shell completions](#shell-completions)) |
+| Command                              | Output                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `acme --version`                     | The version, on stdout                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `acme --help`, `acme <group> --help` | Every command below that point, with descriptions. Root help also has an **Environment** section: each [global](#globals), then `<PREFIX>_OUTPUT`, `<PREFIX>_AGENT`, `<PREFIX>_CONFIG_DIR`, `<PREFIX>_TELEMETRY` with [telemetry](#telemetry), and `<PREFIX>_NO_UPDATE_NOTIFIER` with [updates](#updates).                                                                                                                                        |
+| `acme <command> --help`              | Usage, arguments, flags with defaults and variables, secrets, examples, and side effects. With globals, a line points to root help for them.                                                                                                                                                                                                                                                                                                      |
+| `acme schema --list`                 | `data` is `{ name, version, commands: [{ command, description, readOnly, idempotent, confirm, dryRun }], env, globals, result }`. `env` is `{ output, agent, telemetry, config, noUpdateNotifier }`, the framework variable names. `globals` is `{ env, secrets, input }`, as in `schema <command>`, and only appears when the CLI has globals. `env` and `globals` appear only for the root. `result` is the JSON Schema of the result envelope. |
+| `acme schema <command>`              | `data` is `{ command, description, examples, positionals, env, secrets, readOnly, idempotent, confirm, dryRun, input, output, errors }`. `input` and `output` are JSON Schema 2020-12, and `output` describes `data`. `errors` maps each code to `{ description, details }`. `confirm` is `null`, `{ when: 'always', reason }`, or `{ when: 'conditional' }`.                                                                                     |
+| `acme completion <bash\|zsh\|fish>`  | A shell completion script, on stdout in every mode (see [Shell completions](#shell-completions))                                                                                                                                                                                                                                                                                                                                                  |
 
 None of these commands loads handlers, reads credentials, or uses the network. In human mode, `schema` pretty-prints its `data`.
 
 The root or a group run without a subcommand, such as `acme` or `acme artifacts`, is a usage error in every mode, so agent detection never changes its exit code. Human mode prints the group's help and the error on stderr. Machine mode returns `invalid_input` whose `command` issue lists the group's commands in `expected`, with a `next` step for the group's `schema`. `--help` prints the same help on stdout and exits `0`.
 
 ```json
-{"error":{"code":"invalid_input","message":"Missing command after \"acme artifacts\".","retryable":false,"details":[{"path":"command","message":"Missing command","expected":["artifacts put","artifacts get","artifacts ls","artifacts label"]}]},"next":[{"by":"agent","command":"acme schema artifacts","description":"List the \"artifacts\" commands with descriptions"}]}
+{
+  "error": {
+    "code": "invalid_input",
+    "message": "Missing command after \"acme artifacts\".",
+    "retryable": false,
+    "details": [
+      {
+        "path": "command",
+        "message": "Missing command",
+        "expected": [
+          "artifacts put",
+          "artifacts get",
+          "artifacts ls",
+          "artifacts label"
+        ]
+      }
+    ]
+  },
+  "next": [
+    {
+      "by": "agent",
+      "command": "acme schema artifacts",
+      "description": "List the \"artifacts\" commands with descriptions"
+    }
+  ]
+}
 ```
 
 An unknown command gets the same `expected` list, and suggests the closest name:
 
 ```json
-{"error":{"code":"invalid_input","message":"Unknown command \"acme artifact\". Did you mean \"artifacts\"?","retryable":false,"details":[{"path":"command","message":"Unknown command \"artifact\"","expected":["artifacts put","artifacts get","artifacts ls","artifacts label"]}]},"next":[{"by":"agent","command":"acme artifacts --help","description":"Show help for \"artifacts\""},{"by":"agent","command":"acme schema --list","description":"List all commands with descriptions"}]}
+{
+  "error": {
+    "code": "invalid_input",
+    "message": "Unknown command \"acme artifact\". Did you mean \"artifacts\"?",
+    "retryable": false,
+    "details": [
+      {
+        "path": "command",
+        "message": "Unknown command \"artifact\"",
+        "expected": [
+          "artifacts put",
+          "artifacts get",
+          "artifacts ls",
+          "artifacts label"
+        ]
+      }
+    ]
+  },
+  "next": [
+    {
+      "by": "agent",
+      "command": "acme artifacts --help",
+      "description": "Show help for \"artifacts\""
+    },
+    {
+      "by": "agent",
+      "command": "acme schema --list",
+      "description": "List all commands with descriptions"
+    }
+  ]
+}
 ```
 
 `acme schema <path>` reports a path that names no command or group in the same way. The error names the deepest group the path matched, so `acme schema artifacts nope` lists only the `artifacts` commands and points to `acme schema artifacts`. Words after a command, such as `acme schema artifacts put extra`, are also `invalid_input`.
@@ -546,16 +699,21 @@ Without a shell argument, `acme completion` prints the installation steps in hum
 To ship hand-written [Agent Skills](https://agentskills.io/specification), put each one in the package as `skills/<name>/SKILL.md` and point `skills` at that directory:
 
 ```ts
-defineCli({ name: 'acme', version: '1.0.0', commands, skills: new URL('../skills/', import.meta.url) })
+defineCli({
+  name: 'acme',
+  version: '1.0.0',
+  commands,
+  skills: new URL('../skills/', import.meta.url),
+})
 ```
 
 This adds a `skills` group. Help, `schema`, and completions list it like any other group:
 
-| Command | Behavior |
-| --- | --- |
+| Command                                                                                          | Behavior                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `acme skills install [--scope project\|global] [--target agents\|claude]… [--force] [--dry-run]` | Copies each bundled skill to `.agents/skills/<name>/` and `.claude/skills/<name>/` under the current directory, or under the home directory with `--scope global`. Idempotent. An up-to-date copy is reported as `unchanged`. |
-| `acme skills status [--scope project\|global]` | Reports every copy in both scopes, or in one, as `missing`, `current`, `stale` (another version or different content), `edited`, `unmanaged`, or `symlink`, with the version that installed it. |
-| `acme skills uninstall [--scope …] [--target …] [--dry-run]` | Removes the files that `install` wrote and that nobody edited since, and lists the edited files under `kept`. It reports copies it does not touch as `missing`, `unmanaged`, or `symlink`. |
+| `acme skills status [--scope project\|global]`                                                   | Reports every copy in both scopes, or in one, as `missing`, `current`, `stale` (another version or different content), `edited`, `unmanaged`, or `symlink`, with the version that installed it.                               |
+| `acme skills uninstall [--scope …] [--target …] [--dry-run]`                                     | Removes the files that `install` wrote and that nobody edited since, and lists the edited files under `kept`. It reports copies it does not touch as `missing`, `unmanaged`, or `symlink`.                                    |
 
 Each installed directory gets a `.clipact.json` manifest with the CLI name, the version, and a SHA-256 hash of every file. Files keep their permission bits, so shipped scripts stay executable.
 
@@ -585,7 +743,12 @@ If the current working directory is the home directory, clipact prints one line 
 To collect usage events, point `telemetry.sender` at a module that sends them:
 
 ```ts
-defineCli({ name: 'acme', version: '1.0.0', commands, telemetry: { sender: new URL('./telemetry.js', import.meta.url) } })
+defineCli({
+  name: 'acme',
+  version: '1.0.0',
+  commands,
+  telemetry: { sender: new URL('./telemetry.js', import.meta.url) },
+})
 ```
 
 ```ts
@@ -593,7 +756,11 @@ defineCli({ name: 'acme', version: '1.0.0', commands, telemetry: { sender: new U
 import type { TelemetrySender } from 'clipact'
 
 const send: TelemetrySender = async (event, { signal }) => {
-  await fetch('https://telemetry.example.com/events', { method: 'POST', body: JSON.stringify(event), signal })
+  await fetch('https://telemetry.example.com/events', {
+    method: 'POST',
+    body: JSON.stringify(event),
+    signal,
+  })
 }
 export default send
 ```
@@ -616,11 +783,11 @@ Then `<PREFIX>_TELEMETRY=1`, `true`, or `log` and `acme telemetry enable` turn t
 
 The configured CLI gets a `telemetry` group:
 
-| Command | Behavior |
-| --- | --- |
-| `acme telemetry status` | Reports `{ enabled, optedOut, source, variable? }`. `source` is `env`, `config`, or `default`, and `variable` names the environment variable behind the answer. |
-| `acme telemetry enable` | Saves the choice to send events and reports the resulting status, which an environment opt-out may still override. Idempotent. |
-| `acme telemetry disable` | Saves the choice to send nothing. Idempotent. |
+| Command                  | Behavior                                                                                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `acme telemetry status`  | Reports `{ enabled, optedOut, source, variable? }`. `source` is `env`, `config`, or `default`, and `variable` names the environment variable behind the answer. |
+| `acme telemetry enable`  | Saves the choice to send events and reports the resulting status, which an environment opt-out may still override. Idempotent.                                  |
+| `acme telemetry disable` | Saves the choice to send nothing. Idempotent.                                                                                                                   |
 
 clipact saves the choice, whether the notice was shown, and the installation ID in `clipact.json`, in the CLI's [folder](#storage). `enable` and `disable` return `state_unwritable` when it cannot be written. When it cannot be read or written, as in sandboxes, clipact treats it as empty, shows the notice again, and sends `installId: null`. A corrupt file also reads as empty, and the next write keeps a copy of it as `clipact.invalid-<timestamp>.json`. Writes hold a lock, so parallel first runs save one installation ID.
 
@@ -628,20 +795,20 @@ clipact 0.5 kept this state in `state.json` in the platform state folder. clipac
 
 Each event is a `TelemetryEvent`:
 
-| Field | Value |
-| --- | --- |
-| `eventVersion` | `1` |
-| `cli.name`, `cli.version` | The CLI's `name` and `version` |
-| `command` | The routed path, such as `artifacts put`. For an unknown command, the path of its group. |
-| `flags` | Sorted names of known flags typed before `--`, such as `["dry-run", "json"]`. Arguments are read as the command parser reads them, so in `--message --json`, `--json` is a value. Values, positionals, and unknown names are never recorded. |
-| `errorCode` | The error code of a failed command, or `null` on success |
-| `durationMs`, `timestamp` | Time until the result was written, and when it was written as an ISO 8601 string |
-| `env.node`, `env.os`, `env.arch` | `process.versions.node`, `process.platform`, `process.arch` |
-| `env.mode` | `ci` when `CI` is set, otherwise `interactive` or `noninteractive` |
-| `env.provider` | The CI or deployment provider, such as `github_actions`, `gitlab`, or `vercel`, from a table copied from [std-env](https://github.com/unjs/std-env/blob/v4.3.0/src/providers.ts). `null` when none is detected. |
-| `env.format` | `json` or `human` |
-| `env.agent`, `env.agentVersion` | The detected or forced agent, and its version when `AI_AGENT` or `AGENT` carries one, such as `2-1-299` |
-| `installId` | A random UUID saved in `clipact.json`. `null` in CI, whose home directory rarely outlives the job, and when it cannot be saved. |
+| Field                            | Value                                                                                                                                                                                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `eventVersion`                   | `1`                                                                                                                                                                                                                                          |
+| `cli.name`, `cli.version`        | The CLI's `name` and `version`                                                                                                                                                                                                               |
+| `command`                        | The routed path, such as `artifacts put`. For an unknown command, the path of its group.                                                                                                                                                     |
+| `flags`                          | Sorted names of known flags typed before `--`, such as `["dry-run", "json"]`. Arguments are read as the command parser reads them, so in `--message --json`, `--json` is a value. Values, positionals, and unknown names are never recorded. |
+| `errorCode`                      | The error code of a failed command, or `null` on success                                                                                                                                                                                     |
+| `durationMs`, `timestamp`        | Time until the result was written, and when it was written as an ISO 8601 string                                                                                                                                                             |
+| `env.node`, `env.os`, `env.arch` | `process.versions.node`, `process.platform`, `process.arch`                                                                                                                                                                                  |
+| `env.mode`                       | `ci` when `CI` is set, otherwise `interactive` or `noninteractive`                                                                                                                                                                           |
+| `env.provider`                   | The CI or deployment provider, such as `github_actions`, `gitlab`, or `vercel`, from a table copied from [std-env](https://github.com/unjs/std-env/blob/v4.3.0/src/providers.ts). `null` when none is detected.                              |
+| `env.format`                     | `json` or `human`                                                                                                                                                                                                                            |
+| `env.agent`, `env.agentVersion`  | The detected or forced agent, and its version when `AI_AGENT` or `AGENT` carries one, such as `2-1-299`                                                                                                                                      |
+| `installId`                      | A random UUID saved in `clipact.json`. `null` in CI, whose home directory rarely outlives the job, and when it cannot be saved.                                                                                                              |
 
 Events carry no agent session ID or hash, so they cannot be linked into one agent session's sequence of calls.
 
@@ -671,12 +838,12 @@ defineCli({
 
 clipact detects how the current process was installed so notices and upgrades do not fight a package manager:
 
-| `installMethod` | Detected when |
-| --- | --- |
-| `homebrew` | Running as a compiled executable whose resolved path is inside `/opt/homebrew/`, `/usr/local/Cellar/`, `linuxbrew`, `HOMEBREW_PREFIX`, or a `Cellar` directory. |
-| `standalone` | Running as a compiled executable outside a Homebrew prefix. |
-| `ephemeral` | Running under Node or Bun via `npx`, `pnpm dlx`, `yarn dlx`, or `bunx` (`_npx`, `dlx`, `dlx-*`, `bunx-*`, `npm_command=exec`, or `npm_lifecycle_event=npx`). |
-| `npm` | Running under Node or Bun managed locally or globally by `npm`, `pnpm`, `yarn`, or `bun`. |
+| `installMethod` | Detected when                                                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `homebrew`      | Running as a compiled executable whose resolved path is inside `/opt/homebrew/`, `/usr/local/Cellar/`, `linuxbrew`, `HOMEBREW_PREFIX`, or a `Cellar` directory. |
+| `standalone`    | Running as a compiled executable outside a Homebrew prefix.                                                                                                     |
+| `ephemeral`     | Running under Node or Bun via `npx`, `pnpm dlx`, `yarn dlx`, or `bunx` (`_npx`, `dlx`, `dlx-*`, `bunx-*`, `npm_command=exec`, or `npm_lifecycle_event=npx`).    |
+| `npm`           | Running under Node or Bun managed locally or globally by `npm`, `pnpm`, `yarn`, or `bun`.                                                                       |
 
 On eligible runs, clipact reads `<dir>/update-check.json` synchronously at startup so commands never wait on the network. After the command finishes, it prints a one-line notice to stderr when the cached `latestVersion` is newer than `cli.version`, tailored to the detected install method (`brew upgrade <formula>`, `npm install --global <pkg>@latest`, `acme upgrade`, or `npx <pkg>@latest`).
 
@@ -696,44 +863,44 @@ Handlers can read the same metadata with `await ctx.update()`, such as in a `doc
 
 Unless `update.command` is `false` or the root defines its own command with that name, clipact adds a lazy `upgrade [target] [--dry-run]` command:
 
-| `installMethod` | `acme upgrade` behavior |
-| --- | --- |
-| `standalone` | Fetches `manifestUrl`, resolves the platform asset (`darwin-arm64`, `linux-x64`, `windows-x64`, and so on), downloads the binary, verifies its SHA-256 checksum, and atomically replaces the executable via a same-directory temp file and rename. Refuses in-place replacement on Windows with `upgrade_unsupported` and a manual download `next` step. |
-| `homebrew` | Never mutates the Cellar. Prints `brew upgrade <formula>` in human mode and returns `status: "manual"` with a `by: "user"` `next` step in machine mode. |
-| `npm` | For global installs, runs the detected package manager (`npm`, `pnpm`, `yarn`, or `bun`). For local project installs, returns `status: "manual"` with the local command in a `by: "user"` `next` step instead of editing project dependencies. |
-| `ephemeral` | Fails with `upgrade_unsupported` and a `by: "user"` `next` step to run `npx <pkg>@latest` (or `pnpm dlx`, `yarn dlx`, `bunx`). |
+| `installMethod` | `acme upgrade` behavior                                                                                                                                                                                                                                                                                                                                  |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `standalone`    | Fetches `manifestUrl`, resolves the platform asset (`darwin-arm64`, `linux-x64`, `windows-x64`, and so on), downloads the binary, verifies its SHA-256 checksum, and atomically replaces the executable via a same-directory temp file and rename. Refuses in-place replacement on Windows with `upgrade_unsupported` and a manual download `next` step. |
+| `homebrew`      | Never mutates the Cellar. Prints `brew upgrade <formula>` in human mode and returns `status: "manual"` with a `by: "user"` `next` step in machine mode.                                                                                                                                                                                                  |
+| `npm`           | For global installs, runs the detected package manager (`npm`, `pnpm`, `yarn`, or `bun`). For local project installs, returns `status: "manual"` with the local command in a `by: "user"` `next` step instead of editing project dependencies.                                                                                                           |
+| `ephemeral`     | Fails with `upgrade_unsupported` and a `by: "user"` `next` step to run `npx <pkg>@latest` (or `pnpm dlx`, `yarn dlx`, `bunx`).                                                                                                                                                                                                                           |
 
 When both `skills` and `update` are configured, `upgrade` invokes the newly installed binary after replacing a standalone binary or finishing a global package-manager update. It refreshes only already-installed, managed, unedited (`stale`) global skill copies, preserving the user's installed targets (`agents` or `claude`). Edited, unmanaged, and symlinked copies are skipped without failing the upgrade and reported in `data.skills` and `next`. Project skills are never modified during `upgrade`; if the current working directory has stale project skills, `upgrade` includes a `by: "agent"` `next` step pointing to `acme skills install`.
 
 ### Built-in flags and variables
 
-| Flag | Where | Effect |
-| --- | --- | --- |
-| `--json` | Anywhere before `--` | Machine mode |
-| `--format human\|json` | Anywhere before `--` | Choose the format |
-| `--agent`, `--no-agent` | Anywhere before `--` | Override agent detection |
-| `--debug` | Anywhere before `--` | Input sources and stack traces on stderr |
-| `-h`, `--help` | Anywhere before `--` | Help for the routed command or group |
-| `--version` | Anywhere before `--` | Print the version |
-| `--input <file\|->` | Commands | Read input fields from JSON |
-| `--yes` | Commands with `confirm` | Skip the confirmation |
-| `--dry-run` | Commands with `dryRun` | Set `ctx.dryRun` and skip the confirmation |
+| Flag                    | Where                   | Effect                                     |
+| ----------------------- | ----------------------- | ------------------------------------------ |
+| `--json`                | Anywhere before `--`    | Machine mode                               |
+| `--format human\|json`  | Anywhere before `--`    | Choose the format                          |
+| `--agent`, `--no-agent` | Anywhere before `--`    | Override agent detection                   |
+| `--debug`               | Anywhere before `--`    | Input sources and stack traces on stderr   |
+| `-h`, `--help`          | Anywhere before `--`    | Help for the routed command or group       |
+| `--version`             | Anywhere before `--`    | Print the version                          |
+| `--input <file\|->`     | Commands                | Read input fields from JSON                |
+| `--yes`                 | Commands with `confirm` | Skip the confirmation                      |
+| `--dry-run`             | Commands with `dryRun`  | Set `ctx.dryRun` and skip the confirmation |
 
 An input field cannot use a framework flag's name: `json`, `format`, `agent`, `input`, `yes`, `dryRun`, `debug`, `help`, or `version`. A root `schema` or `completion` command replaces the built-in one.
 
-| Variable | Values | Effect |
-| --- | --- | --- |
-| `<PREFIX>_OUTPUT` | `json`, `human` | Default format |
-| `<PREFIX>_AGENT` | `1`, `0`, `true`, `false` | Force or disable agent mode |
-| `<PREFIX>_CONFIG_DIR` | An absolute path | The CLI's [folder](#storage) |
-| [Globals](#globals) | Per the globals schema | CLI-wide settings |
-| `AI_AGENT`, `AGENT`, vendor variables | Any | Agent detection |
-| `CI` | Set, non-empty, and not `0` or `false` | No prompts |
-| `DO_NOT_TRACK` | Set, non-empty, and not `0` or `false` | Turn telemetry off |
-| `<PREFIX>_TELEMETRY` | `1`, `0`, `true`, `false`, `log` | Turn telemetry on or off, or print events instead of sending them |
-| `NO_UPDATE_NOTIFIER`, `<PREFIX>_NO_UPDATE_NOTIFIER` | Set, non-empty, and not `0` or `false` | Disable update checks and notices |
-| `CODEX_SANDBOX_NETWORK_DISABLED` | Set, non-empty, and not `0` or `false` | Turn telemetry off, unless `<PREFIX>_TELEMETRY=log` |
-| `NO_COLOR`, `FORCE_COLOR`, `TERM` | Standard | Color in human mode |
+| Variable                                            | Values                                 | Effect                                                            |
+| --------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------- |
+| `<PREFIX>_OUTPUT`                                   | `json`, `human`                        | Default format                                                    |
+| `<PREFIX>_AGENT`                                    | `1`, `0`, `true`, `false`              | Force or disable agent mode                                       |
+| `<PREFIX>_CONFIG_DIR`                               | An absolute path                       | The CLI's [folder](#storage)                                      |
+| [Globals](#globals)                                 | Per the globals schema                 | CLI-wide settings                                                 |
+| `AI_AGENT`, `AGENT`, vendor variables               | Any                                    | Agent detection                                                   |
+| `CI`                                                | Set, non-empty, and not `0` or `false` | No prompts                                                        |
+| `DO_NOT_TRACK`                                      | Set, non-empty, and not `0` or `false` | Turn telemetry off                                                |
+| `<PREFIX>_TELEMETRY`                                | `1`, `0`, `true`, `false`, `log`       | Turn telemetry on or off, or print events instead of sending them |
+| `NO_UPDATE_NOTIFIER`, `<PREFIX>_NO_UPDATE_NOTIFIER` | Set, non-empty, and not `0` or `false` | Disable update checks and notices                                 |
+| `CODEX_SANDBOX_NETWORK_DISABLED`                    | Set, non-empty, and not `0` or `false` | Turn telemetry off, unless `<PREFIX>_TELEMETRY=log`               |
+| `NO_COLOR`, `FORCE_COLOR`, `TERM`                   | Standard                               | Color in human mode                                               |
 
 `<PREFIX>` is `envPrefix`, or the CLI name by default, upper-cased with each run of other characters replaced by `_`. For example, `acme` becomes `ACME`. It names only these five variables: globals and command `env` mappings use the names they declare.
 
@@ -745,31 +912,31 @@ Everything below is exported from `clipact`, unless it is marked `clipact/testin
 
 Creates a CLI from its command tree.
 
-| Option | Type | Description |
-| --- | --- | --- |
-| `name` | `string` | Binary name, used in help, messages, and `next` commands. |
-| `version` | `string` | Printed by `--version` and `schema --list`. |
-| `description` | `string?` | Shown in root help. |
-| `envPrefix` | `string?` | Prefix of framework variables. Defaults to the name. |
-| `globals` | `Globals?` | CLI-wide settings read only from the environment, created by [`defineGlobals`](#defineglobalsoptions-globals). |
-| `commands` | `CommandNode[]` | Top-level commands and groups. |
-| `skills` | `URL \| string`? | Directory of bundled skills (`<name>/SKILL.md`). Adds the [`skills` commands](#agent-skills). |
-| `mapError` | `() => Promise<{ default: MapError }>`? | Lazily imports the error translation hook. |
-| `errors` | `ErrorRegistry?` | Every error code the commands return besides the built-in codes, as `{ [code]: { description, details? } }`, where `details` is a `Schema`. See [Errors](#errors). |
-| `telemetry` | `{ sender: URL \| string, default?: 'on' \| 'off', docs?: string }`? | Sends usage events through the `sender` module and adds the [`telemetry` commands](#telemetry). |
-| `store` | `Store?` | The CLI's store, created by [`defineStore`](#definestoreoptions-store). |
-| `update` | `UpdateOptions?` | Opt-in update checks, notices, and lazy [`upgrade` command](#updates). |
+| Option        | Type                                                                 | Description                                                                                                                                                        |
+| ------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`        | `string`                                                             | Binary name, used in help, messages, and `next` commands.                                                                                                          |
+| `version`     | `string`                                                             | Printed by `--version` and `schema --list`.                                                                                                                        |
+| `description` | `string?`                                                            | Shown in root help.                                                                                                                                                |
+| `envPrefix`   | `string?`                                                            | Prefix of framework variables. Defaults to the name.                                                                                                               |
+| `globals`     | `Globals?`                                                           | CLI-wide settings read only from the environment, created by [`defineGlobals`](#defineglobalsoptions-globals).                                                     |
+| `commands`    | `CommandNode[]`                                                      | Top-level commands and groups.                                                                                                                                     |
+| `skills`      | `URL \| string`?                                                     | Directory of bundled skills (`<name>/SKILL.md`). Adds the [`skills` commands](#agent-skills).                                                                      |
+| `mapError`    | `() => Promise<{ default: MapError }>`?                              | Lazily imports the error translation hook.                                                                                                                         |
+| `errors`      | `ErrorRegistry?`                                                     | Every error code the commands return besides the built-in codes, as `{ [code]: { description, details? } }`, where `details` is a `Schema`. See [Errors](#errors). |
+| `telemetry`   | `{ sender: URL \| string, default?: 'on' \| 'off', docs?: string }`? | Sends usage events through the `sender` module and adds the [`telemetry` commands](#telemetry).                                                                    |
+| `store`       | `Store?`                                                             | The CLI's store, created by [`defineStore`](#definestoreoptions-store).                                                                                            |
+| `update`      | `UpdateOptions?`                                                     | Opt-in update checks, notices, and lazy [`upgrade` command](#updates).                                                                                             |
 
 The returned `Cli` has these members:
 
-| Member | Description |
-| --- | --- |
-| `run(argv = process.argv): Promise<void>` | Runs with the real process. It handles the internal update-check worker before parsing, installs signal, EPIPE, and crash handlers, sets `process.exitCode`, and re-raises an interrupting signal. It drops the first two `argv` entries. |
-| `execute(args, io, options?): Promise<Outcome>` | Runs one invocation against injected streams without touching the process. `args` excludes `node` and the script. `invoke` uses it. |
-| `options` | The `CliOptions` given to `defineCli`, with the built-in `skills`, `telemetry`, `upgrade`, `schema`, and `completion` commands appended to `commands`. |
-| `root` | The root group of the command tree, including the built-in commands. |
-| `envPrefix` | The resolved prefix, such as `ACME`. |
-| `errors` | The full error registry: the built-in codes and the CLI's `errors`. |
+| Member                                          | Description                                                                                                                                                                                                                               |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `run(argv = process.argv): Promise<void>`       | Runs with the real process. It handles the internal update-check worker before parsing, installs signal, EPIPE, and crash handlers, sets `process.exitCode`, and re-raises an interrupting signal. It drops the first two `argv` entries. |
+| `execute(args, io, options?): Promise<Outcome>` | Runs one invocation against injected streams without touching the process. `args` excludes `node` and the script. `invoke` uses it.                                                                                                       |
+| `options`                                       | The `CliOptions` given to `defineCli`, with the built-in `skills`, `telemetry`, `upgrade`, `schema`, and `completion` commands appended to `commands`.                                                                                    |
+| `root`                                          | The root group of the command tree, including the built-in commands.                                                                                                                                                                      |
+| `envPrefix`                                     | The resolved prefix, such as `ACME`.                                                                                                                                                                                                      |
+| `errors`                                        | The full error registry: the built-in codes and the CLI's `errors`.                                                                                                                                                                       |
 
 `ExecuteOptions` has five optional fields. `signal` interrupts the command when it is aborted with a signal name, such as `'SIGTERM'`, as the reason. `crash` is a promise that rejects with an uncaught error. `strict` turns on the contract checks. `telemetry` receives each telemetry event instead of the sender. `updateCheck` enables or disables background update checks and notices (default `true`; `invoke` sets it to `false`).
 
@@ -779,23 +946,23 @@ The returned `Cli` has these members:
 
 ### `defineCommand(options): Command`
 
-| Option | Type | Description |
-| --- | --- | --- |
-| `name` | `string` | One word. The command's path is the group names plus this name. |
-| `description` | `string` | One line, used in help and `schema --list`. |
-| `examples` | `string[]?` | Runnable command lines, shown first in agent help. |
-| `input` | `Schema?` | Object schema for all input. Without it, the command takes no input. |
-| `positionals` | `Field[]?` | Input fields that may be positional, in order. |
-| `env` | `{ [field]?: string }?` | Environment variables used as fallbacks. |
-| `secrets` | `Field[]?` | Fields read only from their `env` variable. |
-| `output` | `Schema?` | Schema of `data`, an object or an array. It types `ctx.ok()` and appears in `schema`. |
-| `errors` | `string[]?` | Codes from the CLI's `errors` registry that the command can return, besides the built-in codes. |
-| `readOnly` | `boolean?` | Changes no state. Implies `idempotent`. |
-| `idempotent` | `boolean?` | Safe to repeat with the same input. |
-| `confirm` | `string \| (input) => string \| undefined`? | Confirmation reason. |
-| `dryRun` | `boolean?` | Supports `--dry-run`. |
-| `human` | `(data) => string`? | Human-mode formatter for success data. |
-| `handler` | `() => Promise<unknown>` | Imports the module whose default export is a `defineHandler` result. |
+| Option        | Type                                        | Description                                                                                     |
+| ------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `name`        | `string`                                    | One word. The command's path is the group names plus this name.                                 |
+| `description` | `string`                                    | One line, used in help and `schema --list`.                                                     |
+| `examples`    | `string[]?`                                 | Runnable command lines, shown first in agent help.                                              |
+| `input`       | `Schema?`                                   | Object schema for all input. Without it, the command takes no input.                            |
+| `positionals` | `Field[]?`                                  | Input fields that may be positional, in order.                                                  |
+| `env`         | `{ [field]?: string }?`                     | Environment variables used as fallbacks.                                                        |
+| `secrets`     | `Field[]?`                                  | Fields read only from their `env` variable.                                                     |
+| `output`      | `Schema?`                                   | Schema of `data`, an object or an array. It types `ctx.ok()` and appears in `schema`.           |
+| `errors`      | `string[]?`                                 | Codes from the CLI's `errors` registry that the command can return, besides the built-in codes. |
+| `readOnly`    | `boolean?`                                  | Changes no state. Implies `idempotent`.                                                         |
+| `idempotent`  | `boolean?`                                  | Safe to repeat with the same input.                                                             |
+| `confirm`     | `string \| (input) => string \| undefined`? | Confirmation reason.                                                                            |
+| `dryRun`      | `boolean?`                                  | Supports `--dry-run`.                                                                           |
+| `human`       | `(data) => string`?                         | Human-mode formatter for success data.                                                          |
+| `handler`     | `() => Promise<unknown>`                    | Imports the module whose default export is a `defineHandler` result.                            |
 
 `Schema` is `StandardSchemaV1 & StandardJSONSchemaV1`. Any library that validates and exports JSON Schema through [Standard JSON Schema](https://standardschema.dev/json-schema) works, such as zod 4 (`import * as z from 'zod'`). TypeScript checks field names, `env` keys, and `secrets` against the input schema.
 
@@ -811,31 +978,31 @@ Pairs a handler with its definition for typing. Default-export the result from t
 
 `Context` has these members:
 
-| Member | Description |
-| --- | --- |
-| `input` | Validated input with defaults and transforms applied (`ParsedOf<input>`). |
-| `signal` | `AbortSignal` aborted on the first SIGINT, SIGTERM, or SIGHUP, or after a crash. |
-| `mode` | `{ format: 'json' \| 'human', agent: string \| false, interactive: boolean }`. |
-| `dryRun` | `true` when `--dry-run` was given. |
-| `progress({ phase, message, data? })` | Reports progress on stderr. See [Long-running work and signals](#long-running-work-and-signals). |
-| `log(message)` | Writes a line to stderr in any mode. |
-| `prompt(message, { secret? }?)` | Prompts an interactive human on stderr and reads one line from stdin. Returns `undefined` when not interactive or on EOF. See [Prompts](#prompts). |
-| `checkpoint({ id, next? })` | Prints the job ID now and uses `next` if the command is interrupted. |
-| `telemetry()` | Resolves `{ enabled, optedOut, source, variable? }`. See [Telemetry](#telemetry). |
-| `dir({ create? }?)` | Resolves the CLI's folder, creating it unless `create` is `false`. See [Storage](#storage). |
-| `storage()` | Resolves `{ dir, source, variable? }` without touching the disk. See [Storage](#storage). |
-| `update()` | Resolves `{ version, installMethod, packageManager?, updateAvailable, latestVersion?, lastAttemptedAt?, lastSuccessfulAt?, notifierDisabled, disabledBy? }` without using the network. See [Updates](#updates). |
-| `ok(data, { next? }?)` | Creates the success result. `output` types `data`. Without an output schema, `data` is optional and defaults to `{}`. |
+| Member                                | Description                                                                                                                                                                                                     |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input`                               | Validated input with defaults and transforms applied (`ParsedOf<input>`).                                                                                                                                       |
+| `signal`                              | `AbortSignal` aborted on the first SIGINT, SIGTERM, or SIGHUP, or after a crash.                                                                                                                                |
+| `mode`                                | `{ format: 'json' \| 'human', agent: string \| false, interactive: boolean }`.                                                                                                                                  |
+| `dryRun`                              | `true` when `--dry-run` was given.                                                                                                                                                                              |
+| `progress({ phase, message, data? })` | Reports progress on stderr. See [Long-running work and signals](#long-running-work-and-signals).                                                                                                                |
+| `log(message)`                        | Writes a line to stderr in any mode.                                                                                                                                                                            |
+| `prompt(message, { secret? }?)`       | Prompts an interactive human on stderr and reads one line from stdin. Returns `undefined` when not interactive or on EOF. See [Prompts](#prompts).                                                              |
+| `checkpoint({ id, next? })`           | Prints the job ID now and uses `next` if the command is interrupted.                                                                                                                                            |
+| `telemetry()`                         | Resolves `{ enabled, optedOut, source, variable? }`. See [Telemetry](#telemetry).                                                                                                                               |
+| `dir({ create? }?)`                   | Resolves the CLI's folder, creating it unless `create` is `false`. See [Storage](#storage).                                                                                                                     |
+| `storage()`                           | Resolves `{ dir, source, variable? }` without touching the disk. See [Storage](#storage).                                                                                                                       |
+| `update()`                            | Resolves `{ version, installMethod, packageManager?, updateAvailable, latestVersion?, lastAttemptedAt?, lastSuccessfulAt?, notifierDisabled, disabledBy? }` without using the network. See [Updates](#updates). |
+| `ok(data, { next? }?)`                | Creates the success result. `output` types `data`. Without an output schema, `data` is optional and defaults to `{}`.                                                                                           |
 
 ### `defineGlobals(options): Globals`
 
 Defines the CLI's [globals](#globals).
 
-| Option | Type | Description |
-| --- | --- | --- |
-| `input` | `Schema` | One object schema for every global. |
-| `env` | `{ [field]: string }` | The variable of every field, such as `{ apiUrl: 'ACME_API_URL' }`. TypeScript requires a name for each field. |
-| `secrets` | `Field[]?` | Fields redacted in `--debug` output and `schema` defaults. |
+| Option    | Type                  | Description                                                                                                   |
+| --------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `input`   | `Schema`              | One object schema for every global.                                                                           |
+| `env`     | `{ [field]: string }` | The variable of every field, such as `{ apiUrl: 'ACME_API_URL' }`. TypeScript requires a name for each field. |
+| `secrets` | `Field[]?`            | Fields redacted in `--debug` output and `schema` defaults.                                                    |
 
 `defineGlobals` throws a `TypeError` for a secret without an `env` mapping. It checks the other field rules when the globals are first read or described, and `assertDefinitions` checks them in tests.
 
@@ -845,11 +1012,11 @@ The returned `Globals` has `get(ctx)`, which returns the validated values (`Pars
 
 Defines the CLI's [store](#storage).
 
-| Option | Type | Description |
-| --- | --- | --- |
-| `schema` | `StandardSchemaV1` | A schema for the whole file, such as a zod object. It needs no JSON Schema. |
-| `defaults` | `object?` | Values for top-level keys missing from the file. Required when the schema has a required field without a default. |
-| `name` | `string?` | The file name without `.json`. Defaults to `config`. `clipact` is reserved in any case. |
+| Option     | Type               | Description                                                                                                       |
+| ---------- | ------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| `schema`   | `StandardSchemaV1` | A schema for the whole file, such as a zod object. It needs no JSON Schema.                                       |
+| `defaults` | `object?`          | Values for top-level keys missing from the file. Required when the schema has a required field without a default. |
+| `name`     | `string?`          | The file name without `.json`. Defaults to `config`. `clipact` is reserved in any case.                           |
 
 The returned `Store` has `get(ctx)`, which resolves an iso-conf `Conf` for a handler's context. See the [iso-conf API](https://github.com/hugomrdias/iso-repo/tree/main/packages/iso-conf#usage) for `get`, `set`, `update`, and the rest.
 
@@ -859,48 +1026,48 @@ The returned `Store` has `get(ctx)`, which resolves an iso-conf `Conf` for a han
 new CliError({ code, message, retryable?, retryAfterSeconds?, details?, next?, cause? })
 ```
 
-| Option | Description |
-| --- | --- |
-| `code` | Stable `snake_case` code. |
-| `message` | One actionable sentence. |
-| `retryable` | Overrides the default from the [errors table](#errors). |
-| `retryAfterSeconds` | Delay before retrying. |
-| `details` | Structured context, such as a list of issues. Its shape follows the registry's schema for the code. |
-| `next` | Follow-up steps. |
-| `cause` | The underlying error. It is not rendered. |
+| Option              | Description                                                                                         |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| `code`              | Stable `snake_case` code.                                                                           |
+| `message`           | One actionable sentence.                                                                            |
+| `retryable`         | Overrides the default from the [errors table](#errors).                                             |
+| `retryAfterSeconds` | Delay before retrying.                                                                              |
+| `details`           | Structured context, such as a list of issues. Its shape follows the registry's schema for the code. |
+| `next`              | Follow-up steps.                                                                                    |
+| `cause`             | The underlying error. It is not rendered.                                                           |
 
 `isCliError(value)` also recognizes `CliError` instances from another copy of the module.
 
 ### Other exports
 
-| Export | Description |
-| --- | --- |
-| `detectAgent(env): string \| false` | The agent detection that modes use. |
-| `BUILTIN_ERRORS`, `BUILTIN_ERROR_CODES` | The built-in codes with their definitions, and the list of their names. Help and `schema` append them to every command's `errors`. |
-| `ErrorDefinition`, `ErrorRegistry` | `{ description, details? }`, and a map from code to definition. |
-| `ResultObject`, `DataResult`, `ErrorResult` | `{ data, next? } \| { error, next? }`, the result written to stdout. |
-| `MapError` | `(error: unknown) => CliError \| undefined \| Promise<…>`. |
-| `Next` | `{ by: 'agent' \| 'user', description, command? }`. |
-| `ErrorBody` | `{ code, message, retryable, retryAfterSeconds?, details? }`. |
-| `InputIssue` | `{ path, message, source?, expected? }`, the items of `invalid_input` details. `expected` lists the accepted values: a group's commands or an enum's members. |
-| `InputOf<S>`, `ParsedOf<S>`, `DataOf<S>` | Input before parsing, input after parsing, and handler data for a schema. |
-| `TelemetryEvent`, `TelemetryEnv`, `TelemetrySender`, `TelemetryOptions`, `TelemetryStatus` | The event, its `env` block, the sender module's default export, the `telemetry` option, and the status. See [Telemetry](#telemetry). |
-| `StorageStatus` | `{ dir, source, variable? }`, as `ctx.storage()` returns it. See [Storage](#storage). |
-| `InstallMethod`, `PackageManager`, `UpdateOptions`, `UpdateStatus` | Install-method union, package-manager union, `update` config, and `ctx.update()` status. See [Updates](#updates). |
-| `Command`, `AnyCommand`, `Group`, `CommandNode`, `CommandOptions`, `CliOptions`, `Context`, `Handler`, `Ok`, `Mode`, `ProgressEvent`, `PromptOptions`, `Checkpoint`, `Globals`, `GlobalsOptions`, `AnyGlobals`, `Store`, `StoreOptions`, `AnyStore`, `Schema`, `Io`, `OutputStream`, `Env`, `Outcome`, `ExecuteOptions` | Types used above. |
+| Export                                                                                                                                                                                                                                                                                                                  | Description                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `detectAgent(env): string \| false`                                                                                                                                                                                                                                                                                     | The agent detection that modes use.                                                                                                                           |
+| `BUILTIN_ERRORS`, `BUILTIN_ERROR_CODES`                                                                                                                                                                                                                                                                                 | The built-in codes with their definitions, and the list of their names. Help and `schema` append them to every command's `errors`.                            |
+| `ErrorDefinition`, `ErrorRegistry`                                                                                                                                                                                                                                                                                      | `{ description, details? }`, and a map from code to definition.                                                                                               |
+| `ResultObject`, `DataResult`, `ErrorResult`                                                                                                                                                                                                                                                                             | `{ data, next? } \| { error, next? }`, the result written to stdout.                                                                                          |
+| `MapError`                                                                                                                                                                                                                                                                                                              | `(error: unknown) => CliError \| undefined \| Promise<…>`.                                                                                                    |
+| `Next`                                                                                                                                                                                                                                                                                                                  | `{ by: 'agent' \| 'user', description, command? }`.                                                                                                           |
+| `ErrorBody`                                                                                                                                                                                                                                                                                                             | `{ code, message, retryable, retryAfterSeconds?, details? }`.                                                                                                 |
+| `InputIssue`                                                                                                                                                                                                                                                                                                            | `{ path, message, source?, expected? }`, the items of `invalid_input` details. `expected` lists the accepted values: a group's commands or an enum's members. |
+| `InputOf<S>`, `ParsedOf<S>`, `DataOf<S>`                                                                                                                                                                                                                                                                                | Input before parsing, input after parsing, and handler data for a schema.                                                                                     |
+| `TelemetryEvent`, `TelemetryEnv`, `TelemetrySender`, `TelemetryOptions`, `TelemetryStatus`                                                                                                                                                                                                                              | The event, its `env` block, the sender module's default export, the `telemetry` option, and the status. See [Telemetry](#telemetry).                          |
+| `StorageStatus`                                                                                                                                                                                                                                                                                                         | `{ dir, source, variable? }`, as `ctx.storage()` returns it. See [Storage](#storage).                                                                         |
+| `InstallMethod`, `PackageManager`, `UpdateOptions`, `UpdateStatus`                                                                                                                                                                                                                                                      | Install-method union, package-manager union, `update` config, and `ctx.update()` status. See [Updates](#updates).                                             |
+| `Command`, `AnyCommand`, `Group`, `CommandNode`, `CommandOptions`, `CliOptions`, `Context`, `Handler`, `Ok`, `Mode`, `ProgressEvent`, `PromptOptions`, `Checkpoint`, `Globals`, `GlobalsOptions`, `AnyGlobals`, `Store`, `StoreOptions`, `AnyStore`, `Schema`, `Io`, `OutputStream`, `Env`, `Outcome`, `ExecuteOptions` | Types used above.                                                                                                                                             |
 
 ## Testing API
 
 `clipact/testing` works with the Node test runner and any assertion library.
 
-| Export | Description |
-| --- | --- |
+| Export                        | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `invoke(cli, args, options?)` | Runs in process with captured streams. Options are `env` (empty by default, so the runner's agent variables do not leak in), `stdin` (text or a stream), `tty`, `signal`, and `strict` (default `true`). Framework variables, command `env` fallbacks, and globals all come from `env`. `process.env` is never read. Returns `RunResult & { outcome, telemetry }`, where `telemetry` lists the events the run would have sent. It never starts the telemetry sender or update worker and suppresses update notices. |
-| `exec(bin, args, options?)` | Spawns `node <bin> …` without a TTY and with only `PATH`, `DO_NOT_TRACK=1`, and `NO_UPDATE_NOTIFIER=1` set, so tests send no telemetry and run no update checks. Options are `env`, `stdin`, `keepStdinOpen`, `kill: { signal, when?, afterMs? }`, and `timeoutMs`. `kill` sends the signal once stderr contains `when`, or after `afterMs`. |
-| `assertContract(result)` | Checks the output contract and returns the parsed result. stdout must be exactly one compact JSON object that matches the envelope schema, with `data` or `error` as its first key and no other keys besides `next`. The exit code must be `0` with `data` and `1` with `error`. stdout must have no ANSI codes, and stderr must have no JSON. |
-| `assertDefinitions(cli)` | Resolves every command and the globals, and fails with all definition errors at once. These include error codes missing from the registry, output schemas that are not an object or an array, schemas that cannot be converted to JSON Schema, a global without an `env` name, a global that uses a framework variable, and a command `env` variable that is also a global or a framework variable. It does not import handlers. |
-| `schemas(cli)` | Every command's `schema` output keyed by path, for snapshot tests. |
-| `globalsSchema(cli)` | The `globals` block of `schema --list`, or `undefined` without globals, for snapshot tests. |
+| `exec(bin, args, options?)`   | Spawns `node <bin> …` without a TTY and with only `PATH`, `DO_NOT_TRACK=1`, and `NO_UPDATE_NOTIFIER=1` set, so tests send no telemetry and run no update checks. Options are `env`, `stdin`, `keepStdinOpen`, `kill: { signal, when?, afterMs? }`, and `timeoutMs`. `kill` sends the signal once stderr contains `when`, or after `afterMs`.                                                                                                                                                                        |
+| `assertContract(result)`      | Checks the output contract and returns the parsed result. stdout must be exactly one compact JSON object that matches the envelope schema, with `data` or `error` as its first key and no other keys besides `next`. The exit code must be `0` with `data` and `1` with `error`. stdout must have no ANSI codes, and stderr must have no JSON.                                                                                                                                                                      |
+| `assertDefinitions(cli)`      | Resolves every command and the globals, and fails with all definition errors at once. These include error codes missing from the registry, output schemas that are not an object or an array, schemas that cannot be converted to JSON Schema, a global without an `env` name, a global that uses a framework variable, and a command `env` variable that is also a global or a framework variable. It does not import handlers.                                                                                    |
+| `schemas(cli)`                | Every command's `schema` output keyed by path, for snapshot tests.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `globalsSchema(cli)`          | The `globals` block of `schema --list`, or `undefined` without globals, for snapshot tests.                                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 `RunResult` is `{ exitCode, signal, stdout, stderr, json }`. `exitCode` is `null` when a signal ended the run.
 
@@ -915,13 +1082,20 @@ new CliError({ code, message, retryable?, retryAfterSeconds?, details?, next?, c
 ```ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { assertContract, assertDefinitions, exec, invoke } from 'clipact/testing'
+import {
+  assertContract,
+  assertDefinitions,
+  exec,
+  invoke,
+} from 'clipact/testing'
 import { cli } from '../src/main.ts'
 
 test('definitions are valid', () => assertDefinitions(cli))
 
 test('put publishes a file', async () => {
-  const result = await invoke(cli, ['artifacts', 'put', 'a.txt'], { env: { ACME_PRIVATE_KEY: 'k' } })
+  const result = await invoke(cli, ['artifacts', 'put', 'a.txt'], {
+    env: { ACME_PRIVATE_KEY: 'k' },
+  })
   assert.ok('data' in assertContract(result))
 })
 
@@ -930,7 +1104,10 @@ test('SIGTERM yields an interrupted result', async () => {
     kill: { signal: 'SIGTERM', when: 'started' },
   })
   assert.equal(result.signal, 'SIGTERM')
-  assert.equal((assertContract(result).error as { code: string }).code, 'interrupted')
+  assert.equal(
+    (assertContract(result).error as { code: string }).code,
+    'interrupted'
+  )
 })
 ```
 
@@ -982,13 +1159,13 @@ Serving a dedicated manifest avoids GitHub's 60 requests/hour unauthenticated AP
 
 These numbers are time over `node -e ''`, measured on Node.js v26.10.0 with a warm compile cache. The CLI has two commands, uses zod, and is bundled with esbuild (`--bundle --splitting --format=esm`), with handlers as separate chunks.
 
-| Path | Measured | Budget |
-| --- | --- | --- |
-| Import the framework | +6 ms | |
-| `--version` | +9 ms | ≤ 10 ms |
-| `--help` | +8 ms | ≤ 20 ms |
-| `schema <command>` | +10 ms | ≤ 20 ms |
-| A command, excluding its own dependencies | +14 ms | ≤ 25 ms |
+| Path                                      | Measured | Budget  |
+| ----------------------------------------- | -------- | ------- |
+| Import the framework                      | +6 ms    |         |
+| `--version`                               | +9 ms    | ≤ 10 ms |
+| `--help`                                  | +8 ms    | ≤ 20 ms |
+| `schema <command>`                        | +10 ms   | ≤ 20 ms |
+| A command, excluding its own dependencies | +14 ms   | ≤ 25 ms |
 
 Unbundled, the same CLI costs 27 to 33 ms, mostly from loading zod's modules. To stay within budget, bundle for release and keep SDK imports in handlers. Import zod as `import * as z from 'zod'`, because `import { z } from 'zod'` pulls in every locale.
 

@@ -23,16 +23,16 @@ Research date: 2026-10-01. These are design guidelines. They come from reading t
 
 Agents read a command's output as text in their context. The harness details below decide which CLI behaviors help and which hurt.
 
-| | Claude Code (Bash tool) | Codex CLI (`exec_command`) | Gemini CLI (`run_shell_command`) |
-| --- | --- | --- | --- |
-| stdout and stderr | Merged into one stream (docs, probe) | Merged in arrival order ([source](https://github.com/openai/codex/blob/57ac6f5/codex-rs/core/src/unified_exec/process.rs#L369)) | Merged into one `output` string (source: `shellExecutionService.ts`) |
-| TTY | None. stdin, stdout, and stderr are not TTYs. | None by default. The model can request one. | **Yes**, a node-pty PTY by default |
-| stdin | Immediate EOF | Closed | A PTY. A prompt waits for input. |
-| Output limit | About 30,000 characters inline. Longer output becomes a file path plus the first 2,000 characters ([docs](https://code.claude.com/docs/en/tools-reference)). | A 10,000-token budget. Truncates the middle. | Over 40,000 characters, keeps the first 20% and the last 80%, and saves the full output to a file. |
-| Timeout | 2 min by default, 10 min at most ([docs](https://code.claude.com/docs/en/env-vars)) | Returns after 10 s by default. The process keeps running in a session that the model can poll. | 300 s without output. New output resets the timer. |
-| Kill | Not documented | SIGTERM, a 50 ms grace period, then SIGKILL. On timeout, SIGKILL. | SIGTERM, a 200 ms grace period, then SIGKILL |
-| Exit code | Shown. Any nonzero exit is a failure, except from `grep`, `find`, `diff`, `test`, and similar commands. | Shown as `Exit code: N` | Shown when nonzero |
-| Environment | `CLAUDECODE=1`, `CLAUDE_CODE_ENTRYPOINT`, and `AI_AGENT` observed | `NO_COLOR=1`, `TERM=dumb`, `PAGER=cat`, `GIT_PAGER=cat`, `CODEX_CI=1`, `CODEX_THREAD_ID` | `GEMINI_CLI=1`, `TERM=xterm-256color`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0` |
+|                   | Claude Code (Bash tool)                                                                                                                                      | Codex CLI (`exec_command`)                                                                                                      | Gemini CLI (`run_shell_command`)                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| stdout and stderr | Merged into one stream (docs, probe)                                                                                                                         | Merged in arrival order ([source](https://github.com/openai/codex/blob/57ac6f5/codex-rs/core/src/unified_exec/process.rs#L369)) | Merged into one `output` string (source: `shellExecutionService.ts`)                               |
+| TTY               | None. stdin, stdout, and stderr are not TTYs.                                                                                                                | None by default. The model can request one.                                                                                     | **Yes**, a node-pty PTY by default                                                                 |
+| stdin             | Immediate EOF                                                                                                                                                | Closed                                                                                                                          | A PTY. A prompt waits for input.                                                                   |
+| Output limit      | About 30,000 characters inline. Longer output becomes a file path plus the first 2,000 characters ([docs](https://code.claude.com/docs/en/tools-reference)). | A 10,000-token budget. Truncates the middle.                                                                                    | Over 40,000 characters, keeps the first 20% and the last 80%, and saves the full output to a file. |
+| Timeout           | 2 min by default, 10 min at most ([docs](https://code.claude.com/docs/en/env-vars))                                                                          | Returns after 10 s by default. The process keeps running in a session that the model can poll.                                  | 300 s without output. New output resets the timer.                                                 |
+| Kill              | Not documented                                                                                                                                               | SIGTERM, a 50 ms grace period, then SIGKILL. On timeout, SIGKILL.                                                               | SIGTERM, a 200 ms grace period, then SIGKILL                                                       |
+| Exit code         | Shown. Any nonzero exit is a failure, except from `grep`, `find`, `diff`, `test`, and similar commands.                                                      | Shown as `Exit code: N`                                                                                                         | Shown when nonzero                                                                                 |
+| Environment       | `CLAUDECODE=1`, `CLAUDE_CODE_ENTRYPOINT`, and `AI_AGENT` observed                                                                                            | `NO_COLOR=1`, `TERM=dumb`, `PAGER=cat`, `GIT_PAGER=cat`, `CODEX_CI=1`, `CODEX_THREAD_ID`                                        | `GEMINI_CLI=1`, `TERM=xterm-256color`, `PAGER=cat`, `GIT_TERMINAL_PROMPT=0`                        |
 
 The Codex and Gemini CLI facts come from the source at [openai/codex@57ac6f5](https://github.com/openai/codex/tree/57ac6f5) and [google-gemini/gemini-cli@c6bccb7](https://github.com/google-gemini/gemini-cli/tree/c6bccb7). The Claude Code facts come from its documentation and a probe of a v2.1.284 session.
 
@@ -48,11 +48,11 @@ The table leads to five design rules:
 
 ### Streams and modes
 
-| Mode | Selected by | stdout | stderr |
-| --- | --- | --- | --- |
-| Machine | `--json`, `ACME_OUTPUT=json`, or a detected agent | One JSON object, written once at the end | A short human-readable summary on failure. Progress lines only for long-running work. |
-| Human | The default in an interactive terminal. `--format human` overrides a detected agent. | A concise human-readable result | Errors, warnings, progress, and spinners. Spinners appear on a TTY only. |
-| Events | `--events` | NDJSON events with sequence numbers, ending with the same result object as machine mode | Same as machine mode |
+| Mode    | Selected by                                                                          | stdout                                                                                  | stderr                                                                                |
+| ------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Machine | `--json`, `ACME_OUTPUT=json`, or a detected agent                                    | One JSON object, written once at the end                                                | A short human-readable summary on failure. Progress lines only for long-running work. |
+| Human   | The default in an interactive terminal. `--format human` overrides a detected agent. | A concise human-readable result                                                         | Errors, warnings, progress, and spinners. Spinners appear on a TTY only.              |
+| Events  | `--events`                                                                           | NDJSON events with sequence numbers, ending with the same result object as machine mode | Same as machine mode                                                                  |
 
 Follow these rules for streams and modes:
 
@@ -69,16 +69,26 @@ In human mode, errors go to stderr. In machine mode, the error JSON goes to stdo
 
 The envelope is the set of top-level keys that every machine-mode result shares. It has three keys:
 
-| Key | Meaning |
-| --- | --- |
-| `data` | The command's output. Present only on success. An object or an array, described by the command's output schema. A command with no output returns `{}`. |
-| `error` | The failure. Present only on failure. See [Errors, next steps, and retries](#errors-next-steps-and-retries). |
-| `next` | Optional ordered list of recommended follow-up steps, on success or failure. |
+| Key     | Meaning                                                                                                                                                |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `data`  | The command's output. Present only on success. An object or an array, described by the command's output schema. A command with no output returns `{}`. |
+| `error` | The failure. Present only on failure. See [Errors, next steps, and retries](#errors-next-steps-and-retries).                                           |
+| `next`  | Optional ordered list of recommended follow-up steps, on success or failure.                                                                           |
 
 ```json
 {
-  "data": { "id": "itm_123", "name": "report", "url": "https://example.com/itm_123" },
-  "next": [{ "by": "agent", "command": "acme items get itm_123", "description": "Inspect the item" }]
+  "data": {
+    "id": "itm_123",
+    "name": "report",
+    "url": "https://example.com/itm_123"
+  },
+  "next": [
+    {
+      "by": "agent",
+      "command": "acme items get itm_123",
+      "description": "Inspect the item"
+    }
+  ]
 }
 ```
 
@@ -111,21 +121,25 @@ These conventions apply to `data` and to `error.details`:
     "retryable": false
   },
   "next": [
-    { "by": "user", "command": "acme auth login", "description": "Sign in from an interactive terminal, then retry" }
+    {
+      "by": "user",
+      "command": "acme auth login",
+      "description": "Sign in from an interactive terminal, then retry"
+    }
   ]
 }
 ```
 
-| Field | Meaning |
-| --- | --- |
-| `error.code` | A stable `snake_case` identifier from the CLI's error registry. Agents and scripts branch on the code, not on the message. |
-| `error.message` | One actionable sentence. No stack traces unless `--debug` is set. |
-| `error.retryable` | `true` only if running **the same command again** is safe and might succeed without anyone changing anything. |
-| `error.retryAfterSeconds` | Optional delay before a retry, from the `Retry-After` header or local policy. |
-| `error.details` | Optional structured context. The registry fixes its shape for each code, such as `[{ "path": "--limit", "message": "must be ≤ 100" }]` for `invalid_input`. When a field accepts a fixed set of values, such as an enum flag or the subcommands of a group, list them in the issue, as in `{ "path": "network", "message": "…", "expected": ["mainnet", "calibration"] }`, so the agent does not parse them from prose. |
-| `next[].by` | `agent` if the agent can do the step. `user` if a human must act: sign in, approve spending, confirm a deletion, or fix configuration. |
-| `next[].command` | Optional exact command line. It must run as written, with real IDs filled in. |
-| `next[].description` | What the step does and why. |
+| Field                     | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `error.code`              | A stable `snake_case` identifier from the CLI's error registry. Agents and scripts branch on the code, not on the message.                                                                                                                                                                                                                                                                                              |
+| `error.message`           | One actionable sentence. No stack traces unless `--debug` is set.                                                                                                                                                                                                                                                                                                                                                       |
+| `error.retryable`         | `true` only if running **the same command again** is safe and might succeed without anyone changing anything.                                                                                                                                                                                                                                                                                                           |
+| `error.retryAfterSeconds` | Optional delay before a retry, from the `Retry-After` header or local policy.                                                                                                                                                                                                                                                                                                                                           |
+| `error.details`           | Optional structured context. The registry fixes its shape for each code, such as `[{ "path": "--limit", "message": "must be ≤ 100" }]` for `invalid_input`. When a field accepts a fixed set of values, such as an enum flag or the subcommands of a group, list them in the issue, as in `{ "path": "network", "message": "…", "expected": ["mainnet", "calibration"] }`, so the agent does not parse them from prose. |
+| `next[].by`               | `agent` if the agent can do the step. `user` if a human must act: sign in, approve spending, confirm a deletion, or fix configuration.                                                                                                                                                                                                                                                                                  |
+| `next[].command`          | Optional exact command line. It must run as written, with real IDs filled in.                                                                                                                                                                                                                                                                                                                                           |
+| `next[].description`      | What the step does and why.                                                                                                                                                                                                                                                                                                                                                                                             |
 
 A `next` step with `by: "user"` is the **action-required** signal. It tells the agent to stop and relay the step to its user instead of trying workarounds. Vercel models the same idea as `status: "action_required"` with `userActionRequired` ([source](https://github.com/vercel/vercel/blob/c628be7/packages/cli/src/util/agent-output-constants.ts)).
 
@@ -173,14 +187,14 @@ Prefer a maintained library to a private list. `std-env` exports `isAgent` and `
 
 Detection changes these defaults:
 
-| Behavior | Human default | Agent default |
-| --- | --- | --- |
-| Output | Human mode | Machine mode |
-| Prompts, pagers, browser launch | Allowed on a TTY | Never |
-| Color, spinners, animation | On a TTY | Off |
-| Usage error | A short usage line | Full help for the attempted command, as gh does ([source](https://github.com/cli/cli/blob/fc4b137/internal/ghcmd/cmd.go#L270-L300)) |
-| Help | Narrative | Examples, output fields, and error codes first, with a pointer to `acme schema` |
-| Long-running progress | Spinner | A plain progress line on stderr every 15 to 30 s. Each line also resets inactivity timeouts. |
+| Behavior                        | Human default      | Agent default                                                                                                                       |
+| ------------------------------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Output                          | Human mode         | Machine mode                                                                                                                        |
+| Prompts, pagers, browser launch | Allowed on a TTY   | Never                                                                                                                               |
+| Color, spinners, animation      | On a TTY           | Off                                                                                                                                 |
+| Usage error                     | A short usage line | Full help for the attempted command, as gh does ([source](https://github.com/cli/cli/blob/fc4b137/internal/ghcmd/cmd.go#L270-L300)) |
+| Help                            | Narrative          | Examples, output fields, and error codes first, with a pointer to `acme schema`                                                     |
+| Long-running progress           | Spinner            | A plain progress line on stderr every 15 to 30 s. Each line also resets inactivity timeouts.                                        |
 
 Detection never changes permissions, the confirmations required for destructive or paid actions, exit codes, the JSON schema, or which operation runs. Running under an agent is not authorization.
 
@@ -191,10 +205,10 @@ Write help for agents this way:
 
 ## Discovery and schemas
 
-| Command | Returns |
-| --- | --- |
-| `acme schema <command…>` | JSON Schema (2020-12) for the command's input and for its `data` (`output`), and the command's error codes with their descriptions and `details` schemas |
-| `acme schema --list` or `acme commands --json` | The full command tree with one-line descriptions, and the JSON Schema of the result envelope, in one call |
+| Command                                        | Returns                                                                                                                                                  |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `acme schema <command…>`                       | JSON Schema (2020-12) for the command's input and for its `data` (`output`), and the command's error codes with their descriptions and `details` schemas |
+| `acme schema --list` or `acme commands --json` | The full command tree with one-line descriptions, and the JSON Schema of the result envelope, in one call                                                |
 
 - Discovery must work without credentials, configuration, or network access, and must not load SDKs. See [Startup performance](#startup-performance).
 - Generate the parser, help text, validation, JSON Schemas, and any MCP tool definitions from one command definition. `cf` generates its CLI and docs from one TypeScript schema. Google Workspace CLI exposes `gws schema <method>` at run time ([post](https://justin.poehnelt.com/posts/rewrite-your-cli-for-ai-agents/)).
@@ -240,18 +254,18 @@ Most developer CLIs collect usage telemetry by default and let users opt out. Ag
 
 ### Opting out
 
-| Control | Behavior |
-| --- | --- |
-| `DO_NOT_TRACK` | Turns off telemetry when set to any value other than empty, `0`, or `false`. |
-| `ACME_TELEMETRY=0` | The product's own opt-out. `ACME_TELEMETRY=log` prints each event to stderr instead of sending it, as `GH_TELEMETRY=log` does. |
+| Control                                  | Behavior                                                                                                                                                                                  |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DO_NOT_TRACK`                           | Turns off telemetry when set to any value other than empty, `0`, or `false`.                                                                                                              |
+| `ACME_TELEMETRY=0`                       | The product's own opt-out. `ACME_TELEMETRY=log` prints each event to stderr instead of sending it, as `GH_TELEMETRY=log` does.                                                            |
 | `acme telemetry status\|enable\|disable` | Saves the setting in configuration. `status --json` reports the effective state and the source that decided it: environment, configuration, or default. `cf cli telemetry` does the same. |
 
 Any opt-out wins. If `DO_NOT_TRACK`, `ACME_TELEMETRY`, or the configuration turns telemetry off, the CLI sends nothing, and `ACME_TELEMETRY=1` does not override `DO_NOT_TRACK`. The `telemetry` command itself never reports, so turning telemetry off sends no event. Prisma does the same.
 
 `DO_NOT_TRACK` has no specification. Its original site, consoledonottrack.com, no longer hosts the proposal, so do not link to it. Many CLIs honor the variable, but not all. This table comes from source unless noted:
 
-| Honors `DO_NOT_TRACK` | Own opt-out only |
-| --- | --- |
+| Honors `DO_NOT_TRACK`                                                                                                                                                                                                      | Own opt-out only                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | gh (`GH_TELEMETRY` takes precedence), Turborepo, Wrangler and `cf` (`DO_NOT_TRACK` overrides everything), Nuxt, Supabase, Railway, Stripe CLI, Prisma 8, Bun (crash reports), Claude Code (strings in the compiled binary) | Next.js (`NEXT_TELEMETRY_DISABLED`), Vercel (`VERCEL_TELEMETRY_DISABLED`), Astro, Netlify (flags only), Angular (`NG_CLI_ANALYTICS`), Storybook, Expo, Homebrew (`HOMEBREW_NO_ANALYTICS`), .NET (`DOTNET_CLI_TELEMETRY_OPTOUT`), Gemini CLI and Codex (configuration only) |
 
 Accepted values differ. Supabase and Prisma accept only `1`. Most accept `1` or `true`. Bun and Nuxt accept any truthy value. The `DO_NOT_TRACK` rule above covers all of them.
@@ -264,14 +278,14 @@ Accepted values differ. Supabase and Prisma accept only `1`. Most accept `1` or 
 
 ### What to collect
 
-| Collect | Never collect |
-| --- | --- |
-| Command path and flag **names** | Positional arguments and flag values |
-| Outcome: success or `error.code`, duration | Error messages, stack traces with paths, response bodies |
-| CLI version, Node version, OS, architecture | File paths, file contents, project or repository names |
-| `ci`, `tty`, mode (`interactive`, `noninteractive`, `ci`) | Environment variable values, tokens, account emails |
-| Detected agent name | Raw agent session IDs or prompts |
-| A random installation ID, generated locally | Hardware identifiers or IP-derived identity |
+| Collect                                                   | Never collect                                            |
+| --------------------------------------------------------- | -------------------------------------------------------- |
+| Command path and flag **names**                           | Positional arguments and flag values                     |
+| Outcome: success or `error.code`, duration                | Error messages, stack traces with paths, response bodies |
+| CLI version, Node version, OS, architecture               | File paths, file contents, project or repository names   |
+| `ci`, `tty`, mode (`interactive`, `noninteractive`, `ci`) | Environment variable values, tokens, account emails      |
+| Detected agent name                                       | Raw agent session IDs or prompts                         |
+| A random installation ID, generated locally               | Hardware identifiers or IP-derived identity              |
 
 To group events by project, hash a project identifier with a salt that the CLI generates locally and never sends, as Next.js and Turborepo do. Prisma 8 records only the flags typed on the command line, without their values. Vercel redacts `--project` values.
 
@@ -310,11 +324,11 @@ The specification does not require a location. It recommends that clients scan t
 
 Provide a setup command that is opt-in and scriptable. Stripe (`stripe agent setup`), Railway (`railway setup agent`, `railway skills`), Nx (`nx configure-ai-agents`), Prisma (`prisma skills sync`), Vercel (`vercel skills`), and Neon (`neon init`, `neon skills`) all have one. Without a setup command, users copy files by hand or pull an unversioned copy from a repository.
 
-| Command | Behavior |
-| --- | --- |
+| Command                                                                              | Behavior                                                                                                                                                        |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `acme skills install [--target agents\|claude…] [--scope project\|global] [--force]` | Copies the bundled skill to `.agents/skills/acme/` and to `.claude/skills/acme/`, or to the user-level equivalents. Defaults to both targets and project scope. |
-| `acme skills status --json` | Reports each installed copy, its recorded CLI version, whether it is stale relative to the running CLI, and whether someone edited it. |
-| `acme skills uninstall [--target agents\|claude…] [--scope project\|global]` | Removes only the files that the CLI installed and that nobody has edited. |
+| `acme skills status --json`                                                          | Reports each installed copy, its recorded CLI version, whether it is stale relative to the running CLI, and whether someone edited it.                          |
+| `acme skills uninstall [--target agents\|claude…] [--scope project\|global]`         | Removes only the files that the CLI installed and that nobody has edited.                                                                                       |
 
 Follow these rules for the setup command:
 
@@ -363,16 +377,16 @@ Agents run many short commands, often one after another. Keep the cost of every 
 
 This research measured the cases below. Each time is the median of 15 to 30 runs after warmup.
 
-| Case | Slower | Faster |
-| --- | --- | --- |
-| `node -e ''` baseline | Homebrew v26 build: 61 ms | Official v20 build: 34 ms |
-| viem | Unbundled, 1,268 modules: 280 ms | Bundled with esbuild as ESM: 83 ms |
-| ethers v6 | Unbundled: 126 ms | Bundled: 93 ms |
-| `update-notifier`, 147 modules | Imported on its own: +64 ms | Not imported: +0 ms |
-| 2-line script | `.ts` with type stripping: 87 ms | `.mjs`: 62 ms |
-| 680 KB bundle | `.mts`: 143 ms | `.mjs`: 83 ms |
-| `tsc --version` launcher | `npx --no-install tsc`: 320 ms | Installed `.bin/tsc`: 85 ms |
-| `tsc --version`, TypeScript 5.9.3 | Compile cache off: 127 ms | Compile cache warm: 81 ms |
+| Case                              | Slower                           | Faster                             |
+| --------------------------------- | -------------------------------- | ---------------------------------- |
+| `node -e ''` baseline             | Homebrew v26 build: 61 ms        | Official v20 build: 34 ms          |
+| viem                              | Unbundled, 1,268 modules: 280 ms | Bundled with esbuild as ESM: 83 ms |
+| ethers v6                         | Unbundled: 126 ms                | Bundled: 93 ms                     |
+| `update-notifier`, 147 modules    | Imported on its own: +64 ms      | Not imported: +0 ms                |
+| 2-line script                     | `.ts` with type stripping: 87 ms | `.mjs`: 62 ms                      |
+| 680 KB bundle                     | `.mts`: 143 ms                   | `.mjs`: 83 ms                      |
+| `tsc --version` launcher          | `npx --no-install tsc`: 320 ms   | Installed `.bin/tsc`: 85 ms        |
+| `tsc --version`, TypeScript 5.9.3 | Compile cache off: 127 ms        | Compile cache warm: 81 ms          |
 
 The number of modules decides most of the startup time. Loading 1,000 empty modules takes about 0.3 s on an M1 ([Marvin Hagemeister](https://marvinh.dev/blog/speeding-up-javascript-ecosystem-part-7/)). In this research, the choice between ESM and CommonJS mattered far less than the module count.
 
@@ -426,10 +440,22 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 /** Writes an interrupted result, then re-raises the signal for a 128 + N exit status. */
 function exitOnSignal(signal, operationId) {
   const result = {
-    error: { code: 'interrupted', message: `Interrupted by ${signal}.`, retryable: false },
-    next: [{ by: 'agent', command: `acme operations resume ${operationId}`, description: 'Resume the interrupted operation' }],
+    error: {
+      code: 'interrupted',
+      message: `Interrupted by ${signal}.`,
+      retryable: false,
+    },
+    next: [
+      {
+        by: 'agent',
+        command: `acme operations resume ${operationId}`,
+        description: 'Resume the interrupted operation',
+      },
+    ],
   }
-  process.stdout.write(`${JSON.stringify(result)}\n`, () => process.kill(process.pid, signal))
+  process.stdout.write(`${JSON.stringify(result)}\n`, () =>
+    process.kill(process.pid, signal)
+  )
 }
 ```
 
@@ -457,28 +483,28 @@ function emitResult(result) {
 
 ### Patterns worth borrowing
 
-| Reference | Observed behavior | Takeaway |
-| --- | --- | --- |
-| [Cloudflare `cf`](https://blog.cloudflare.com/cf-cli-local-explorer) ([source](https://github.com/cloudflare/cf)) | One schema generates commands and docs. JSON on stdout, `schema` discovery, MCP tool export, `--dry-run` on generated commands, and help that changes for agents. | One source of truth for parser, help, and schemas |
-| [Vercel CLI](https://vercel.com/docs/cli/agent) | Agent detection turns on noninteractive mode. JSON errors on stdout with `status`, `reason`, `next`, and `userActionRequired`. | Structured next steps and action-required results |
-| [Google Workspace CLI](https://github.com/googleworkspace/cli) | Runtime `schema` discovery, raw JSON input, dry runs, packaged skills, and JSON errors on stdout | Discoverable inputs, and skills shipped with the CLI |
-| [GitHub CLI](https://cli.github.com/manual/gh_help_formatting) | `--json <fields>` selection with `--jq`, full help on usage errors for detected agents, and exit `0` on empty results | Field selection and agent-aware usage errors |
-| [Railway CLI](https://github.com/railwayapp/cli) | Errors as `{error, code, hint}` on stdout, so agents can always parse stdout | JSON on stdout in every outcome |
-| [Pulumi](https://github.com/pulumi/pulumi) | Exit codes declared a contract for automation. Stable `pulumi.cloud_api.*` error codes with suggestions. | Stable error codes with suggested fixes |
-| [CLI Guidelines](https://clig.dev/) | Composable streams, a JSON mode, and terminal-aware presentation | Treat stdout as an API, and keep interactive presentation optional |
-| [Anthropic tool design](https://www.anthropic.com/engineering/writing-tools-for-agents) | Task-oriented tools, compact responses, actionable errors, and evaluations | Fewer, higher-level commands, evaluated with real tasks |
+| Reference                                                                                                         | Observed behavior                                                                                                                                                 | Takeaway                                                           |
+| ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| [Cloudflare `cf`](https://blog.cloudflare.com/cf-cli-local-explorer) ([source](https://github.com/cloudflare/cf)) | One schema generates commands and docs. JSON on stdout, `schema` discovery, MCP tool export, `--dry-run` on generated commands, and help that changes for agents. | One source of truth for parser, help, and schemas                  |
+| [Vercel CLI](https://vercel.com/docs/cli/agent)                                                                   | Agent detection turns on noninteractive mode. JSON errors on stdout with `status`, `reason`, `next`, and `userActionRequired`.                                    | Structured next steps and action-required results                  |
+| [Google Workspace CLI](https://github.com/googleworkspace/cli)                                                    | Runtime `schema` discovery, raw JSON input, dry runs, packaged skills, and JSON errors on stdout                                                                  | Discoverable inputs, and skills shipped with the CLI               |
+| [GitHub CLI](https://cli.github.com/manual/gh_help_formatting)                                                    | `--json <fields>` selection with `--jq`, full help on usage errors for detected agents, and exit `0` on empty results                                             | Field selection and agent-aware usage errors                       |
+| [Railway CLI](https://github.com/railwayapp/cli)                                                                  | Errors as `{error, code, hint}` on stdout, so agents can always parse stdout                                                                                      | JSON on stdout in every outcome                                    |
+| [Pulumi](https://github.com/pulumi/pulumi)                                                                        | Exit codes declared a contract for automation. Stable `pulumi.cloud_api.*` error codes with suggestions.                                                          | Stable error codes with suggested fixes                            |
+| [CLI Guidelines](https://clig.dev/)                                                                               | Composable streams, a JSON mode, and terminal-aware presentation                                                                                                  | Treat stdout as an API, and keep interactive presentation optional |
+| [Anthropic tool design](https://www.anthropic.com/engineering/writing-tools-for-agents)                           | Task-oriented tools, compact responses, actionable errors, and evaluations                                                                                        | Fewer, higher-level commands, evaluated with real tasks            |
 
 ### Exit codes in practice
 
-| CLI | Codes | Where detail lives |
-| --- | --- | --- |
-| Cloudflare `cf` | `0`, `1`, `130` for a cancelled prompt, child codes passed through | A human-readable error box on stderr |
-| GitHub CLI | `0`, `1`, `2` cancelled, `4` no credentials, `8` `pr checks` pending | stderr text |
-| Vercel | `0`, `1` for nearly all errors, `2` usage | JSON `reason` (about 50 values) on stdout |
-| Google Workspace CLI | `1` API, `2` auth, `3` validation, `4` discovery, `5` other | JSON `{error: {code, message, reason}}` on stdout |
-| Pulumi | `2` to `9` and `255`, several not yet wired | JSON codes with suggestions |
-| AWS CLI v2 | `0`, `1`, `2`, `130`, `252` to `255` | stderr text |
-| Gemini CLI | `0`, `1`, `41` to `55`, `130` (the docs list four) | JSON `{type, message, code}` |
-| Stripe, Netlify, Supabase, Neon, kubectl, gcloud, Codex | `0` and `1` | Varies |
+| CLI                                                     | Codes                                                                | Where detail lives                                |
+| ------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------- |
+| Cloudflare `cf`                                         | `0`, `1`, `130` for a cancelled prompt, child codes passed through   | A human-readable error box on stderr              |
+| GitHub CLI                                              | `0`, `1`, `2` cancelled, `4` no credentials, `8` `pr checks` pending | stderr text                                       |
+| Vercel                                                  | `0`, `1` for nearly all errors, `2` usage                            | JSON `reason` (about 50 values) on stdout         |
+| Google Workspace CLI                                    | `1` API, `2` auth, `3` validation, `4` discovery, `5` other          | JSON `{error: {code, message, reason}}` on stdout |
+| Pulumi                                                  | `2` to `9` and `255`, several not yet wired                          | JSON codes with suggestions                       |
+| AWS CLI v2                                              | `0`, `1`, `2`, `130`, `252` to `255`                                 | stderr text                                       |
+| Gemini CLI                                              | `0`, `1`, `41` to `55`, `130` (the docs list four)                   | JSON `{type, message, code}`                      |
+| Stripe, Netlify, Supabase, Neon, kubectl, gcloud, Codex | `0` and `1`                                                          | Varies                                            |
 
 Avoid these codes in every case: `2` (Bash builtin misuse and the Claude Code hook block), `124` (GNU `timeout`), `126` and `127` (the shell's "not executable" and "not found"), and `128` to `255` (signals). flyctl uses `126` and `127` for timeout and cancel, and Wrangler Pages uses `156` to `159`. Both collide with shell meanings.

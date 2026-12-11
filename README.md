@@ -4,21 +4,21 @@ Tools for building software that coding agents use. This repository holds `clipa
 
 ## Packages and examples
 
-| Directory | npm | Contents |
-| --- | --- | --- |
-| [`packages/clipact`](packages/clipact/README.md) | `clipact` | A framework for Node.js CLIs that agents run. Each command writes one JSON result with stable error codes and `next` steps. |
-| [`packages/vite-plugin-agent-skills`](packages/vite-plugin-agent-skills/README.md) | `@hugomrdias/vite-plugin-agent-skills` | A Vite plugin that publishes Agent Skills under `/.well-known/agent-skills/` for agent skills discovery. |
-| [`examples/launchpad`](examples/launchpad/README.md) | Private | A complete clipact CLI that deploys sites to a mock host, with an esbuild bundle. |
+| Directory                                                                          | npm                                    | Contents                                                                                                                    |
+| ---------------------------------------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| [`packages/clipact`](packages/clipact/README.md)                                   | `clipact`                              | A framework for Node.js CLIs that agents run. Each command writes one JSON result with stable error codes and `next` steps. |
+| [`packages/vite-plugin-agent-skills`](packages/vite-plugin-agent-skills/README.md) | `@hugomrdias/vite-plugin-agent-skills` | A Vite plugin that publishes Agent Skills under `/.well-known/agent-skills/` for agent skills discovery.                    |
+| [`examples/launchpad`](examples/launchpad/README.md)                               | Private                                | A complete clipact CLI that deploys sites to a mock host, with an esbuild bundle.                                           |
 
 ## Documentation
 
-| Document | Contents |
-| --- | --- |
+| Document                                      | Contents                                                               |
+| --------------------------------------------- | ---------------------------------------------------------------------- |
 | [Agent-facing CLIs](docs/agent-cli/README.md) | Guidelines for Node.js CLIs that agents run, and the design of clipact |
 
 ## Build and check
 
-Use Node.js 24 or newer and pnpm 11.24.0, which provisions the configured Node.js 24 runtime. Run commands from the repository root:
+Use Node.js 24 or newer and pnpm 12.29.0, which provisions the configured Node.js 26 runtime. Run commands from the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
