@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.1](https://github.com/hugomrdias/agents/compare/clipact-v0.8.0...clipact-v0.8.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **clipact:** clarify --input and secretFiles help output ([#31](https://github.com/hugomrdias/agents/issues/31)) ([cf9adc3](https://github.com/hugomrdias/agents/commit/cf9adc3f0c27800343d16caeefeadbed21d2268d))
+* **clipact:** preserve process.argv[1] when update runtime omits argv1 ([#30](https://github.com/hugomrdias/agents/issues/30)) ([6e343ba](https://github.com/hugomrdias/agents/commit/6e343ba4f9775890770c8b2767d595e9af66f958))
+
 ## [0.8.0](https://github.com/hugomrdias/agents/compare/clipact-v0.7.0...clipact-v0.8.0) (2026-12-11)
 
 
