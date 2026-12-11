@@ -888,12 +888,12 @@ Handlers can read the same metadata with `await ctx.update()`, such as in a `doc
 
 Unless `update.command` is `false` or the root defines its own command with that name, clipact adds a lazy `upgrade [target] [--dry-run]` command:
 
-| `installMethod` | `acme upgrade` behavior                                                                                                                                                                                                                                                                                                                                  |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `standalone`    | Fetches `manifestUrl`, resolves the platform asset (`darwin-arm64`, `linux-x64`, `windows-x64`, and so on), downloads the binary, verifies its SHA-256 checksum, and atomically replaces the executable via a same-directory temp file and rename. Refuses in-place replacement on Windows with `upgrade_unsupported` and a manual download `next` step. |
-| `homebrew`      | Never mutates the Cellar. Prints `brew upgrade <formula>` in human mode and returns `status: "manual"` with a `by: "user"` `next` step in machine mode.                                                                                                                                                                                                  |
-| `npm`           | For global installs, runs the detected package manager (`npm`, `pnpm`, `yarn`, or `bun`). For local project installs, returns `status: "manual"` with the local command in a `by: "user"` `next` step instead of editing project dependencies.                                                                                                           |
-| `ephemeral`     | Fails with `upgrade_unsupported` and a `by: "user"` `next` step to run `npx <pkg>@latest` (or `pnpm dlx`, `yarn dlx`, `bunx`).                                                                                                                                                                                                                           |
+| `installMethod` | `acme upgrade` behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `standalone`    | Fetches `manifestUrl`, resolves the platform asset (`darwin-arm64`, `linux-x64`, `windows-x64`, and so on), downloads the asset (raw binary, `.gz`, or `.tar.gz`/`.tgz`), verifies its SHA-256 checksum against the downloaded bytes before decompression, enforces a 256 MiB decompressed size cap, and atomically replaces the executable via a same-directory temp file and rename. Refuses in-place replacement on Windows with `upgrade_unsupported` and a manual download `next` step. |
+| `homebrew`      | Never mutates the Cellar. Prints `brew upgrade <formula>` in human mode and returns `status: "manual"` with a `by: "user"` `next` step in machine mode.                                                                                                                                                                                                                                                                                                                                      |
+| `npm`           | For global installs, runs the detected package manager (`npm`, `pnpm`, `yarn`, or `bun`). For local project installs, returns `status: "manual"` with the local command in a `by: "user"` `next` step instead of editing project dependencies.                                                                                                                                                                                                                                               |
+| `ephemeral`     | Fails with `upgrade_unsupported` and a `by: "user"` `next` step to run `npx <pkg>@latest` (or `pnpm dlx`, `yarn dlx`, `bunx`).                                                                                                                                                                                                                                                                                                                                                               |
 
 When both `skills` and `update` are configured, `upgrade` invokes the newly installed binary after replacing a standalone binary or finishing a global package-manager update. It refreshes only already-installed, managed, unedited (`stale`) global skill copies, preserving the user's installed targets (`agents` or `claude`). Edited, unmanaged, and symlinked copies are skipped without failing the upgrade and reported in `data.skills` and `next`. Project skills are never modified during `upgrade`; if the current working directory has stale project skills, `upgrade` includes a `by: "agent"` `next` step pointing to `acme skills install`.
 
@@ -1160,26 +1160,34 @@ bun compile --trim --trim-locales=en --no-compile-function-source \
 
 Run release steps in this order so update notices never point users at a version that is missing from a channel:
 
-1. **Build and upload binaries.** Cross-compile target executables (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, and optionally `windows-x64`), run smoke tests (`--version`, `doctor`, `skills install`), sign macOS binaries (ad-hoc at minimum for Apple Silicon; Developer ID signing and notarization for Gatekeeper), and upload the binaries plus `checksums.txt` to the package's GitHub Release.
+1. **Build and upload binaries.** Cross-compile target executables (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, and optionally `windows-x64`), run smoke tests (`--version`, `doctor`, `skills install`), sign macOS binaries (ad-hoc at minimum for Apple Silicon; Developer ID signing and notarization for Gatekeeper), optionally package each platform binary as `.gz` or `.tar.gz` (`.tgz`) so Homebrew, `curl | sh`, and `upgrade` can share one artifact per platform, and upload the assets plus `checksums.txt` to the package's GitHub Release.
 2. **Publish to npm.** Run `npm publish --provenance` or `pnpm publish --provenance`.
 3. **Update the Homebrew tap formula.** Commit the new version, release URLs, and SHA-256 checksums to `<org>/homebrew-tap`, and install completions from the compiled binary with `generate_completions_from_executable(bin/"acme", "completion")`.
-4. **Publish `latest.json` last.** Write a small static JSON manifest (for example to Cloudflare R2, Pages, or an API route) with `version` and per-platform `{ url, sha256 }` entries:
+4. **Publish `latest.json` last.** Write a small static JSON manifest (for example to Cloudflare R2, Pages, or an API route) with `version` and per-platform `{ url, sha256, format?, entry? }` entries:
 
 ```json
 {
   "version": "1.2.0",
   "platforms": {
     "darwin-arm64": {
-      "url": "https://github.com/org/repo/releases/download/v1.2.0/acme-darwin-arm64",
-      "sha256": "<64-hex-sha256>"
+      "url": "https://github.com/org/repo/releases/download/v1.2.0/acme-darwin-arm64.tar.gz",
+      "sha256": "<64-hex-sha256>",
+      "format": "tar.gz",
+      "entry": "acme"
     }
   }
 }
 ```
 
+Each platform entry always verifies `sha256` against the downloaded bytes before decompression so the digest matches `checksums.txt` on GitHub Releases:
+
+- **`format`** (`"raw" | "gz" | "tar.gz"`, optional): overrides format detection. When omitted, clipact inspects the URL path suffix (`.tar.gz`, `.tgz`, `.gz`) and defaults to `"raw"`.
+- **`entry`** (`string`, optional, `.tar.gz` only): path of the executable inside the archive, defaulting to `cli.name`. Leading `./` is normalized; absolute paths, `..` traversal segments, symlinks, hardlinks, duplicate matches, and missing entries are rejected with `upgrade_failed`.
+- **Decompressed size cap:** `.gz` and `.tar.gz` assets are decompressed in memory with `node:zlib` under a fixed 256 MiB cap, and any decompression, extraction, or write failure removes temporary files before returning `upgrade_failed`.
+
 Serving a dedicated manifest avoids GitHub's 60 requests/hour unauthenticated API limit, avoids monorepo `/releases/latest` collisions across packages, and guarantees every channel is live before users see update notices.
 
-5. **Ship a `curl | sh` installer.** Detect OS and architecture, download the matching binary and `checksums.txt` (or `latest.json`), verify the SHA-256 checksum, and atomically move the executable into `~/.local/bin/<cli>`.
+5. **Ship a `curl | sh` installer.** Detect OS and architecture, download the matching release asset (raw binary, `.gz`, or `.tar.gz`) and `checksums.txt` (or `latest.json`), verify the SHA-256 checksum, extract if compressed, and atomically move the executable into `~/.local/bin/<cli>`.
 
 ## Performance
 
