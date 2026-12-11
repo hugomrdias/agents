@@ -19,7 +19,7 @@ The core (milestone 1), shell completions, skills, and telemetry are implemented
 
 - Output formats other than JSON and human text (no YAML, TOON, or Markdown).
 - MCP servers or adapters, OpenAPI mounting, standalone binaries, and self-update.
-- Interactive UI beyond a yes or no confirmation.
+- Interactive UI beyond confirmation and single-line text or secret prompts (no menus, forms, or multi-select widgets).
 - Generating skills from help text. Skills are hand-written and shipped in the package.
 
 ## Implementation choices
@@ -32,7 +32,7 @@ The core (milestone 1), shell completions, skills, and telemetry are implemented
 | Output | JSON envelope or human text, nothing else | The guidelines define this contract. |
 | Exit | `process.exitCode` only. Signals are re-raised. | Avoids truncated pipes and preserves `128 + N`. |
 | Colors | `util.styleText` | No dependency. Respects `NO_COLOR` and `FORCE_COLOR`. |
-| Prompts | `node:readline/promises`, gated | No dependency. Prompts appear only when a human is present. |
+| Prompts | `node:readline`, gated | No dependency. Prompts appear only when a human is present, handle EOF without hanging, and share one SIGINT path. |
 
 ## Architecture
 
@@ -124,7 +124,7 @@ The README's [Side effects and confirmation](../../packages/clipact/README.md#si
    3. Fill fields that are still missing from their `env` variables. The framework reads only the variables of the command being run and converts them like flag values.
    4. Validate the merged object with `~standard.validate`, which applies schema defaults. All issues become one `invalid_input` error with `details: [{ path, source, message, expected? }]`. `source` is `flag`, `positional`, `input`, `env:ACME_NETWORK`, or `default`. When the value is not a member of the field's `enum`, `expected` lists the members, read from the field's JSON Schema so it works with any schema library.
 7. **Gate** a command whose `confirm` returns a reason for this input. When a human is present, prompt. Otherwise, require `--yes` or return `confirmation_required` with `details: { reason }` and a `by: "user"` step. Agent detection never relaxes the gate. For a command that declares `dryRun`, `--dry-run` sets `ctx.dryRun` and skips the gate.
-8. **Load and run** the handler with `ctx`: typed `input`, `signal`, `mode`, `dryRun`, `progress()`, `log()` (stderr), `checkpoint()`, `telemetry()`, and `ok()`.
+8. **Load and run** the handler with `ctx`: typed `input`, `signal`, `mode`, `dryRun`, `progress()`, `log()` (stderr), `prompt()`, `checkpoint()`, `telemetry()`, and `ok()`.
 9. **Normalize** the outcome:
    - A returned `ok()` becomes `{ data, next? }`.
    - A `CliError` becomes `{ error, next? }`.
@@ -288,6 +288,7 @@ The framework depends only on the Standard Schema interfaces, so applications ch
 | Agent session grouping | Not sent. Events carry no session ID or hash. | The guidelines suggest a salted session hash to study sequences, such as repeated failing calls or `schema` before a successful call. Every agent uses a different variable, some undocumented and some changed within months, and Gemini CLI and Augment expose none to shells, so the table would need constant checking and still leave gaps. A stable per-session hash also links events into a timeline of one person's session. Most questions, such as error rates by command and agent, need only single events. Revisit if agents agree on a standard variable. |
 | Telemetry event fields | No `outcome`, `ci`, `tty`, or agent variable | `errorCode` already says whether the command failed, and mode `ci` says whether `CI` is set. `tty` mostly repeats `format`. The variable that identified an agent helps only to debug detection. |
 | Telemetry state in handlers | A lazy `ctx.telemetry()` that returns the `telemetry status` object, with `enabled` and `optedOut` as separate fields. Without a `sender`, `enabled` is `false` and `optedOut` reads only the environment opt-outs. | An application that sends an agent header on API requests, as gh and `cf` do, must say whether the telemetry opt-outs cover it. One `enabled` field would mix two answers: whether clipact sends events, and whether the user opted out. Without a `sender` it would read `true` while nothing is collected, and with `default: 'off'` it would read `false` although the user opted out of nothing. Putting the answer on `ctx` saves the application from passing the name, prefix, and folder again. A lazy call keeps the `clipact.json` read off commands that never ask. The user's `DO_NOT_TRACK` means the same whether or not the application collects events, so it applies without a `sender`. |
+| Handler prompts | `ctx.prompt(message, { secret? })` backed by the same lazy `node:readline` reader as `confirm`. Returns `undefined` when not interactive or on EOF. | Some commands, such as login or token handoff flows, generate a link inside the handler and then ask a human to paste a value. A handler reading `process.stdin` directly bypasses `invoke`'s streams, leaves active progress status lines and heartbeats running on stderr, and cannot abort clipact's `AbortController` on Ctrl+C without `process.emit('SIGINT')` (which breaks Bun `--trim` analysis). Owning the single-line prompt inside clipact keeps signals, Windows Ctrl+C, stream isolation, and EOF handling in one place without adding TUI widgets. |
 
 ## Milestones
 

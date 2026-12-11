@@ -25,6 +25,7 @@ export {
   type Ok,
   type ParsedOf,
   type ProgressEvent,
+  type PromptOptions,
   type Schema,
   type StorageStatus,
   type TelemetryEnv,

@@ -101,6 +101,12 @@ export interface ProgressEvent {
   data?: Record<string, unknown>
 }
 
+/** Options for {@link Context.prompt}. */
+export interface PromptOptions {
+  /** Hide typed or pasted characters on a TTY so secrets stay off screen. */
+  secret?: boolean
+}
+
 /** A long-running job registered with `ctx.checkpoint`. */
 export interface Checkpoint {
   id: string
@@ -155,6 +161,16 @@ export interface Context<
   progress(event: ProgressEvent): void
   /** Writes a human-readable line to stderr. */
   log(message: string): void
+  /**
+   * Asks an interactive human for one line of input on stderr and reads the
+   * reply from stdin. Returns `undefined` when not interactive, or when input
+   * ends without text (such as Ctrl+D). Clears any active status line and
+   * stops progress heartbeats before prompting. Ctrl+C aborts `signal` with
+   * `'SIGINT'`, and an aborted `signal` rejects with `signal.reason`.
+   *
+   * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#prompts
+   */
+  prompt(message: string, options?: PromptOptions): Promise<string | undefined>
   /** Registers a long-running job; its ID is printed now and `next` is used if interrupted. */
   checkpoint(checkpoint: Checkpoint): void
   /**

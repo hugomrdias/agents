@@ -24,6 +24,7 @@ The [launchpad example](../../examples/launchpad/README.md) is a complete CLI th
   - [Globals](#globals)
   - [Storage](#storage)
   - [Side effects and confirmation](#side-effects-and-confirmation)
+  - [Prompts](#prompts)
   - [Errors](#errors)
   - [Long-running work and signals](#long-running-work-and-signals)
   - [Help and discovery](#help-and-discovery)
@@ -366,7 +367,7 @@ clipact handles the store this way:
 
 When `confirm` returns a reason and the command line has neither `--yes` nor `--dry-run`, the result depends on who is running the command:
 
-- If a human is present, meaning the terminal is interactive and no agent is detected, clipact prints `<reason> Continue? [y/N]` on stderr. A "no" answer returns `confirmation_required` with the message `Confirmation declined.`
+- If a human is present, meaning the terminal is interactive and no agent is detected, clipact prints `<reason> Continue? [y/N]` on stderr. Any answer other than `y` or `yes`, including an empty line or EOF (Ctrl+D), returns `confirmation_required` with the message `Confirmation declined.`
 - Otherwise, the command fails without side effects. Its `next` step repeats the exact command line with `--yes`, shell-quoted and placed before any `--`:
 
 ```json
@@ -374,6 +375,28 @@ When `confirm` returns a reason and the command line has neither `--yes` nor `--
 ```
 
 Agent detection never skips the confirmation. `--yes` is an unknown flag on a command without `confirm`, and `--dry-run` is an unknown flag on a command without `dryRun`.
+
+### Prompts
+
+Handlers that need one line of input from a human at a terminal, such as pasting a token after opening a browser link, call `await ctx.prompt(message, { secret? })`:
+
+```ts
+const token = await ctx.prompt('Paste the token: ', { secret: true })
+if (!token) {
+  throw new CliError({
+    code: 'auth_required',
+    message: 'No token was entered.',
+    next: [{ by: 'user', command: 'acme auth login', description: 'Run from an interactive terminal to paste a token' }],
+  })
+}
+```
+
+- **Human-only gate.** When `ctx.mode.interactive` is `false` (non-TTY, detected agent, or `CI`), `ctx.prompt` returns `undefined` immediately without touching stdin or stderr.
+- **Line and EOF handling.** Returns the line without its trailing newline, or the remaining text if stdin ends without a newline. Returns `undefined` when stdin closes with no text, such as Ctrl+D.
+- **Hidden input.** Pass `{ secret: true }` to suppress echoing typed or pasted characters on a TTY and write a trailing newline when the prompt ends.
+- **Progress coordination.** Clears any active status line and stops progress heartbeats before writing `message` to stderr.
+- **Signals.** Ctrl+C in a terminal aborts `ctx.signal` with `'SIGINT'`, and an aborted `ctx.signal` rejects with `signal.reason`, so clipact reports `interrupted` and re-raises the signal.
+- **Testing.** `ctx.prompt` reads `io.stdin` and writes `io.stderr`, so `invoke(cli, args, { tty: true, stdin: 'value\n' })` tests interactive prompts in process.
 
 ### Errors
 
@@ -733,6 +756,7 @@ Pairs a handler with its definition for typing. Default-export the result from t
 | `dryRun` | `true` when `--dry-run` was given. |
 | `progress({ phase, message, data? })` | Reports progress on stderr. See [Long-running work and signals](#long-running-work-and-signals). |
 | `log(message)` | Writes a line to stderr in any mode. |
+| `prompt(message, { secret? }?)` | Prompts an interactive human on stderr and reads one line from stdin. Returns `undefined` when not interactive or on EOF. See [Prompts](#prompts). |
 | `checkpoint({ id, next? })` | Prints the job ID now and uses `next` if the command is interrupted. |
 | `telemetry()` | Resolves `{ enabled, optedOut, source, variable? }`. See [Telemetry](#telemetry). |
 | `dir({ create? }?)` | Resolves the CLI's folder, creating it unless `create` is `false`. See [Storage](#storage). |
@@ -798,7 +822,7 @@ new CliError({ code, message, retryable?, retryAfterSeconds?, details?, next?, c
 | `InputOf<S>`, `ParsedOf<S>`, `DataOf<S>` | Input before parsing, input after parsing, and handler data for a schema. |
 | `TelemetryEvent`, `TelemetryEnv`, `TelemetrySender`, `TelemetryOptions`, `TelemetryStatus` | The event, its `env` block, the sender module's default export, the `telemetry` option, and the status. See [Telemetry](#telemetry). |
 | `StorageStatus` | `{ dir, source, variable? }`, as `ctx.storage()` returns it. See [Storage](#storage). |
-| `Command`, `AnyCommand`, `Group`, `CommandNode`, `CommandOptions`, `CliOptions`, `Context`, `Handler`, `Ok`, `Mode`, `ProgressEvent`, `Checkpoint`, `Globals`, `GlobalsOptions`, `AnyGlobals`, `Store`, `StoreOptions`, `AnyStore`, `Schema`, `Io`, `OutputStream`, `Env`, `Outcome`, `ExecuteOptions` | Types used above. |
+| `Command`, `AnyCommand`, `Group`, `CommandNode`, `CommandOptions`, `CliOptions`, `Context`, `Handler`, `Ok`, `Mode`, `ProgressEvent`, `PromptOptions`, `Checkpoint`, `Globals`, `GlobalsOptions`, `AnyGlobals`, `Store`, `StoreOptions`, `AnyStore`, `Schema`, `Io`, `OutputStream`, `Env`, `Outcome`, `ExecuteOptions` | Types used above. |
 
 ## Testing API
 
@@ -861,7 +885,7 @@ Unbundled, the same CLI costs 27 to 33 ms, mostly from loading zod's modules. To
 
 ## Not yet implemented
 
-The [design milestones](../../docs/agent-cli/framework-design.md#milestones) still include a startup-budget check in CI and NDJSON `--events`. Prompts beyond confirmation, output formats other than JSON and text, and MCP are out of scope.
+The [design milestones](../../docs/agent-cli/framework-design.md#milestones) still include a startup-budget check in CI and NDJSON `--events`. Interactive widgets beyond confirmation and single-line prompts, output formats other than JSON and text, and MCP are out of scope.
 
 ## Development
 
@@ -871,4 +895,4 @@ Run the type check, the tests, and Biome:
 pnpm --filter clipact check
 ```
 
-The tests in `test/` run a fixture CLI from `test/fixtures`, both in process and as a real process. They cover results, validation, secrets, `--input`, confirmation, errors, modes, discovery, storage, signals, and crashes.
+The tests in `test/` run a fixture CLI from `test/fixtures`, both in process and as a real process. They cover results, validation, secrets, `--input`, confirmation, prompts, errors, modes, discovery, storage, signals, and crashes.
