@@ -11,6 +11,7 @@ import {
   isHandler,
   isOk,
   type Mode,
+  type PromptOptions,
   printsPlainText,
   type Schema,
   type TelemetryEvent,
@@ -36,6 +37,7 @@ import {
 } from './input.ts'
 import { type Io, processIo } from './io.ts'
 import { frameworkVariables, resolveEnvPrefix, resolveMode } from './mode.ts'
+import { readLine } from './prompt.ts'
 import {
   type GlobalFlags,
   missingCommand,
@@ -489,6 +491,7 @@ class Invocation {
       dryRun: framework.dryRun,
       progress: (event) => session.progress(event),
       log: (message) => session.log(message),
+      prompt: (message, options) => this.#prompt(message, options),
       checkpoint: (checkpoint) => {
         this.#checkpoint = checkpoint
         const resume = checkpoint.next?.find((step) => step.command)?.command
@@ -624,13 +627,33 @@ class Invocation {
     }
   }
 
+  /** Prompts an interactive human for one line on stderr, returning `undefined` when not interactive or on EOF. */
+  async #prompt(
+    message: string,
+    options?: PromptOptions
+  ): Promise<string | undefined> {
+    const { io, mode, session, signal, controller } = this.#state
+    if (!mode.interactive) {
+      return undefined
+    }
+    session.stop()
+    await session.flush()
+    return await readLine({
+      input: io.stdin,
+      output: io.stderr,
+      message,
+      signal,
+      onSigint: () => controller.abort('SIGINT'),
+      secret: options?.secret,
+    })
+  }
   /** Requires confirmation from a human or `--yes` when the command asks for it. */
   async #confirm(
     command: AnyCommand,
     input: Record<string, unknown>,
     framework: FrameworkValues
   ): Promise<void> {
-    const { cli, args, io, mode, signal } = this.#state
+    const { cli, args, mode } = this.#state
     const reason =
       typeof command.confirm === 'function'
         ? command.confirm(input)
@@ -639,24 +662,9 @@ class Invocation {
       return
     }
     if (mode.interactive) {
-      // Loaded on use, so other invocations never pay for node:readline.
-      const { createInterface } = process.getBuiltinModule(
-        'node:readline/promises'
-      )
-      const readline = createInterface({
-        input: io.stdin,
-        output: io.stderr as NodeJS.WritableStream,
-      })
-      readline.on('SIGINT', () => this.#state.controller.abort('SIGINT'))
-      try {
-        const answer = await readline.question(`${reason} Continue? [y/N] `, {
-          signal,
-        })
-        if (/^y(es)?$/i.test(answer.trim())) {
-          return
-        }
-      } finally {
-        readline.close()
+      const answer = await this.#prompt(`${reason} Continue? [y/N] `)
+      if (answer !== undefined && /^y(es)?$/i.test(answer.trim())) {
+        return
       }
       throw new CliError({
         code: 'confirmation_required',

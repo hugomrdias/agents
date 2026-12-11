@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import type { Env } from './agent.ts'
 import type { Cli, Outcome } from './cli.ts'
 import { leaves, type TelemetryEvent } from './define.ts'
@@ -39,20 +39,24 @@ export interface InvokeOptions {
 }
 
 /** A stream that collects writes into a string. */
-class Capture implements OutputStream {
+class Capture extends Writable implements OutputStream {
   text = ''
   isTTY: boolean
 
   /** Creates a capture with the given TTY flag. */
   constructor(isTTY: boolean) {
+    super()
     this.isTTY = isTTY
   }
 
   /** Appends a chunk. */
-  write(chunk: string, callback?: (error?: Error | null) => void): boolean {
-    this.text += chunk
-    callback?.()
-    return true
+  override _write(
+    chunk: Buffer | string,
+    _encoding: BufferEncoding,
+    callback: (error?: Error | null) => void
+  ): void {
+    this.text += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+    callback()
   }
 }
 
