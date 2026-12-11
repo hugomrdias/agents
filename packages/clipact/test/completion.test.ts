@@ -279,4 +279,17 @@ words=(acme artifacts put ''); CURRENT=4; _acme
       'files',
     ])
   })
+
+  test('returns an agent next step when run without a shell in machine mode', async () => {
+    const result = await invoke(cli, ['completion'])
+    const json = assertContract(result)
+    assert.equal((json.error as { code: string }).code, 'invalid_input')
+    assert.deepEqual(json.next, [
+      {
+        by: 'agent',
+        command: 'acme completion --help',
+        description: 'Show how to install completions',
+      },
+    ])
+  })
 })

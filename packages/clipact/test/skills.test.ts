@@ -196,8 +196,13 @@ describe('skills install', () => {
     assert.deepEqual(json.next, [
       {
         by: 'user',
+        description:
+          'Approve replacing these skill directories, discarding local changes',
+      },
+      {
+        by: 'agent',
         command: 'acme skills install --force',
-        description: 'Replace them, discarding local changes',
+        description: 'Run after the user agrees',
       },
     ])
 
@@ -577,12 +582,12 @@ describe('skills safety', () => {
     assert.deepEqual(json.next, [
       {
         by: 'user',
-        description: `Copy the skills by hand from ${fileURLToPath(options.skills)}, or replace the linked directory with a real one; install never writes outside the home directory`,
+        description: `Copy the skills by hand from ${fileURLToPath(options.skills)}, replace the linked directory with a real one (install never writes outside the home directory), or approve installing into the project scope instead`,
       },
       {
-        by: 'user',
+        by: 'agent',
         command: 'acme skills install --target claude',
-        description: 'Install into the project scope instead',
+        description: 'Install into the project scope after the user agrees',
       },
     ])
     assert.deepEqual(await files(dotfiles), [])

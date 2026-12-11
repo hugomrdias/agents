@@ -2,10 +2,14 @@ import type { Schema } from './define.ts'
 import { fromJsonSchema } from './json-schema.ts'
 
 /**
- * A follow-up step for the agent or the user.
+ * An ordered follow-up step for the agent or the user.
  *
  * A step with `by: 'user'` is the action-required signal: the agent should
- * stop and relay it to a human.
+ * stop and relay it to a human before running any later step. Put `command`
+ * on a `by: 'user'` step only when the human should run it themselves; when
+ * the human approves or prepares something for the agent to run, emit a
+ * command-free `by: 'user'` step followed by a `by: 'agent'` step with the
+ * command.
  *
  * @see https://github.com/hugomrdias/agents/blob/main/docs/agent-cli/guidelines.md#errors-next-steps-and-retries
  */
@@ -85,7 +89,7 @@ export const BUILTIN_ERRORS: Readonly<ErrorRegistry> = Object.freeze({
   },
   confirmation_required: {
     description:
-      'The command needs confirmation; a human approves it and runs it with --yes.',
+      'The command needs confirmation; ask a human to approve it, then rerun it with --yes.',
     details: confirmationReason,
   },
   interrupted: {

@@ -103,12 +103,14 @@ export const RESULT_SCHEMA: JsonSchema = Object.freeze({
     },
     next: {
       type: 'array',
+      description: 'Ordered follow-up steps',
       items: {
         type: 'object',
         properties: {
           by: {
             enum: ['agent', 'user'],
-            description: '"user" means a human must act; relay the step',
+            description:
+              '"user" means a human must act; stop and relay the step before any later step',
           },
           command: { type: 'string', description: 'Runnable as written' },
           description: { type: 'string' },

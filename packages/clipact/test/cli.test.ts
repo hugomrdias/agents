@@ -336,7 +336,7 @@ describe('--input', () => {
 describe('confirmation and dry runs', () => {
   const mainnet = { ...KEY, ACME_NETWORK: 'mainnet' }
 
-  test('requires --yes without a human and names the user step', async () => {
+  test('requires --yes without a human and returns user approval then agent rerun', async () => {
     const result = await invoke(cli, ['artifacts', 'put', 'my file.txt'], {
       env: mainnet,
     })
@@ -350,11 +350,34 @@ describe('confirmation and dry runs', () => {
       next: [
         {
           by: 'user',
+          description: 'Approve: Spends mainnet funds for 2 copies.',
+        },
+        {
+          by: 'agent',
           command: "acme artifacts put 'my file.txt' --yes",
-          description: 'Approve this action, then run it with --yes',
+          description: 'Run after the user agrees',
         },
       ],
     })
+  })
+
+  test('places --yes before -- and quotes single quotes in the agent rerun step', async () => {
+    const result = await invoke(
+      cli,
+      ['artifacts', 'put', '--', "it's a file.txt"],
+      { env: mainnet }
+    )
+    assert.deepEqual(assertContract(result).next, [
+      {
+        by: 'user',
+        description: 'Approve: Spends mainnet funds for 2 copies.',
+      },
+      {
+        by: 'agent',
+        command: "acme artifacts put --yes -- 'it'\\''s a file.txt'",
+        description: 'Run after the user agrees',
+      },
+    ])
   })
 
   test('agent detection never skips confirmation', async () => {
