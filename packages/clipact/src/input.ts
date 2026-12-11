@@ -520,9 +520,10 @@ async function mergeInputJson(
 }
 
 /**
- * Reads secret values supplied through `--<field>-file <file|->` flags,
- * respecting `signal`, trimming one trailing newline (`\r?\n`), and rejecting
- * secrets also provided via their environment variable or from a TTY.
+ * Reads secret values supplied through `--<field>-file <path>` flags (or `-`
+ * for stdin), respecting `signal`, trimming one trailing newline (`\r?\n`),
+ * and rejecting secrets also provided via their environment variable or from
+ * a TTY.
  */
 async function applySecretFiles(
   spec: CommandSpec,
@@ -761,7 +762,7 @@ function rejectedEnum(
 function secretTransportMessage(field: FieldSpec): string {
   const transports = [
     field.env,
-    field.secretFileFlag && `--${field.secretFileFlag} <file|->`,
+    field.secretFileFlag && `--${field.secretFileFlag} <path> (- for stdin)`,
   ].filter(Boolean)
   return `Secret values are read only from ${transports.join(' or ')}`
 }
@@ -770,7 +771,8 @@ function secretTransportMessage(field: FieldSpec): string {
 function missingMessage(field: FieldSpec): string {
   if (field.secret) {
     const how = [
-      field.secretFileFlag && `pass --${field.secretFileFlag} <file|->`,
+      field.secretFileFlag &&
+        `pass --${field.secretFileFlag} <path> (- for stdin)`,
       field.env && `set ${field.env}`,
     ].filter(Boolean)
     return `Required; ${how.join(' or ')}`

@@ -89,6 +89,22 @@ const envOnly = defineCommand({
   }),
 })
 
+const mixed = defineCommand({
+  name: 'mixed',
+  description: 'Mixed secret transports command',
+  input: z.strictObject({
+    grant: z.string().describe('Grant token'),
+    apiKey: z.string().describe('API key'),
+  }),
+  env: { grant: 'ACME_GRANT', apiKey: 'ACME_API_KEY' },
+  secrets: ['grant', 'apiKey'],
+  secretFiles: ['grant'],
+  output: z.object({ ok: z.boolean() }),
+  handler: async (): Promise<{ default: Handler }> => ({
+    default: defineHandler(mixed, ({ ok }) => ok({ ok: true })),
+  }),
+})
+
 const cli = defineCli({
   name: 'acme',
   version: '1.0.0',
@@ -96,7 +112,7 @@ const cli = defineCli({
     defineGroup({
       name: 'grants',
       description: 'Manage grants',
-      commands: [importGrant, login, envOnly],
+      commands: [importGrant, login, envOnly, mixed],
     }),
   ],
   telemetry: {
@@ -161,7 +177,15 @@ describe('secretFiles', () => {
     assert.deepEqual(detailsOf(await invoke(cli, ['grants', 'login'])), [
       {
         path: 'sessionKey',
-        message: 'Required; pass --session-key-file <file|->',
+        message: 'Required; pass --session-key-file <path> (- for stdin)',
+      },
+    ])
+
+    assert.deepEqual(detailsOf(await invoke(cli, ['grants', 'import'])), [
+      {
+        path: 'grant',
+        message:
+          'Required; pass --grant-file <path> (- for stdin) or set ACME_GRANT',
       },
     ])
   })
@@ -268,7 +292,7 @@ describe('secretFiles', () => {
           path: 'grant',
           source: 'flag',
           message:
-            'Secret values are read only from ACME_GRANT or --grant-file <file|->',
+            'Secret values are read only from ACME_GRANT or --grant-file <path> (- for stdin)',
         },
       ],
       [
@@ -278,7 +302,7 @@ describe('secretFiles', () => {
           path: 'sessionKey',
           source: 'flag',
           message:
-            'Secret values are read only from --session-key-file <file|->',
+            'Secret values are read only from --session-key-file <path> (- for stdin)',
         },
       ],
       [
@@ -288,7 +312,7 @@ describe('secretFiles', () => {
           path: 'grant',
           source: 'input',
           message:
-            'Secret values are read only from ACME_GRANT or --grant-file <file|->',
+            'Secret values are read only from ACME_GRANT or --grant-file <path> (- for stdin)',
         },
       ],
     ]
@@ -555,27 +579,58 @@ describe('secretFiles', () => {
     ).data
     assert.deepEqual(envOnlySchema.secretFiles, {})
 
-    const bothHelp = (await invoke(cli, ['grants', 'import', '--help'])).stdout
+    for (const env of [{}, { AI_AGENT: '1' }]) {
+      const bothHelp = (
+        await invoke(cli, ['grants', 'import', '--help'], { env })
+      ).stdout
+      assert.match(
+        bothHelp,
+        /Usage:\n {2}acme grants import \[target\] \[flags\]/
+      )
+      assert.match(
+        bothHelp,
+        /--grant-file <path> +Grant token \(secret; file or - for stdin; required; env: ACME_GRANT\)/
+      )
+      assert.match(
+        bothHelp,
+        /--input <path> +Read input fields as a JSON object from a file, or - for stdin/
+      )
+      assert.doesNotMatch(bothHelp, /Environment:/)
+      assert.doesNotMatch(bothHelp, /<file\|->/)
+
+      const mixedHelp = (
+        await invoke(cli, ['grants', 'mixed', '--help'], { env })
+      ).stdout
+      assert.match(
+        mixedHelp,
+        /--grant-file <path> +Grant token \(secret; file or - for stdin; required; env: ACME_GRANT\)/
+      )
+      assert.match(
+        mixedHelp,
+        /Environment:\n {2}ACME_API_KEY +API key \(secret, required\)\n/
+      )
+      assert.doesNotMatch(mixedHelp, /Environment:\n[\s\S]*ACME_GRANT/)
+    }
+
+    const envOnlyHelp = (await invoke(cli, ['grants', 'env-only', '--help']))
+      .stdout
     assert.match(
-      bothHelp,
-      /Usage:\n {2}acme grants import \[target\] \[flags\]/
-    )
-    assert.match(
-      bothHelp,
-      /--grant-file <file\|-> +Grant token \(secret; file or stdin; required; env: ACME_GRANT\)/
-    )
-    assert.match(
-      bothHelp,
-      /ACME_GRANT +Grant token \(secret, required; or --grant-file <file\|->\)/
+      envOnlyHelp,
+      /Environment:\n {2}ACME_TOKEN +Token \(secret, required\)/
     )
 
     const fileOnlyHelp = (await invoke(cli, ['grants', 'login', '--help']))
       .stdout
     assert.match(
       fileOnlyHelp,
-      /Usage:\n {2}acme grants login --session-key-file <file\|-> \[flags\]/
+      /Usage:\n {2}acme grants login --session-key-file <path> \[flags\]/
+    )
+    assert.match(
+      fileOnlyHelp,
+      /--session-key-file <path> +Session key \(secret; file or - for stdin; required\)/
     )
     assert.doesNotMatch(fileOnlyHelp, /Environment:/)
+    assert.doesNotMatch(fileOnlyHelp, /<file\|->/)
 
     const offered = (
       await invoke(cli, ['__complete', 'grants', 'import', '--'])

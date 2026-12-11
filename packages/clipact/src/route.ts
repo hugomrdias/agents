@@ -41,8 +41,9 @@ export const FRAMEWORK_FLAGS: readonly FrameworkFlag[] = [
   },
   {
     name: 'input',
-    description: 'Read input fields from a JSON object',
-    value: { label: '<file|->' },
+    description:
+      'Read input fields as a JSON object from a file, or - for stdin',
+    value: { label: '<path>' },
   },
   {
     name: 'json',

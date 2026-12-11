@@ -243,7 +243,7 @@ An invalid framework variable, such as `ACME_OUTPUT=yaml` or `ACME_AGENT=maybe`,
 A command declares one object schema for everything it accepts. clipact reads values from these sources, highest precedence first:
 
 1. **Flags and positionals.** Every field is a kebab-case flag, so `privateKey` becomes `--private-key`. Fields listed in `positionals` can also be given by position, in order.
-2. **`--input <file|->`.** A JSON object read from a file or stdin. A field given both here and on the command line is `invalid_input`, so clipact never silently picks one.
+2. **`--input <path>`.** A JSON object read from a file, or `-` for stdin. A field given both here and on the command line is `invalid_input`, so clipact never silently picks one.
 3. **Environment fallbacks.** clipact reads a field's `env` variable only when the field is still missing, and only for the command being run.
 4. **Schema defaults.** Validation applies them.
 
@@ -267,7 +267,7 @@ clipact checks these positional rules when a command is first resolved:
 
 Only one source can read stdin, so combining `--input -`, a `-` argument, or `--<field>-file -` (including two secret file flags set to `-`) is `invalid_input`.
 
-Values from flags, positionals, secret files or stdin, and environment variables cannot contain control characters other than tab, line feed, and carriage return. An ANSI escape or a NUL in a command line usually means a garbled argument. `--input` JSON is exempt, because JSON can encode any text on purpose. When `--input` cannot be read or parsed, clipact reports only that problem, not every field the JSON would have provided. Reading `--input -` or `--<field>-file <file|->` stops when the command is interrupted, so an open stdin never blocks a SIGTERM.
+Values from flags, positionals, secret files or stdin, and environment variables cannot contain control characters other than tab, line feed, and carriage return. An ANSI escape or a NUL in a command line usually means a garbled argument. `--input` JSON is exempt, because JSON can encode any text on purpose. When `--input` cannot be read or parsed, clipact reports only that problem, not every field the JSON would have provided. Reading `--input -` or `--<field>-file <path>` (or `-` for stdin) stops when the command is interrupted, so an open stdin never blocks a SIGTERM.
 
 clipact reports all problems at once, with field names and the source of each value: `flag`, `positional`, `input`, `stdin`, `file:<path>`, or `env:NAME`. An unknown flag gets a suggestion, and clipact does not report the value after it a second time as an extra argument:
 
@@ -346,11 +346,11 @@ export const importGrant = defineCommand({
 clipact handles a secret field this way:
 
 - As a regular value flag (`--grant`) or an `--input` key, it is `invalid_input`.
-- When listed in `secretFiles`, clipact generates `--<field>-file <file|->` (for example, `--grant-file "$secret_file"` or `--grant-file -` for stdin). A secret listed in `secretFiles` does not need an `env` mapping unless the command also accepts an environment variable.
+- When listed in `secretFiles`, clipact generates `--<field>-file <path>` (for example, `--grant-file "$secret_file"` or `--grant-file -` for stdin). A secret listed in `secretFiles` does not need an `env` mapping unless the command also accepts an environment variable.
 - Reading a secret from a file or stdin trims a single trailing newline (`\r?\n`), rejects empty values, rejects `--<field>-file -` when stdin is a terminal (to avoid echoing secrets to the screen), respects `ctx.signal`, and enforces the single-stdin rule against `--input -`, `-` positional arguments, and other `--<field>-file -` flags.
 - Passing a secret through more than one source (such as both `--grant-file` and a non-empty `ACME_GRANT`, or repeating `--grant-file`) is `invalid_input`.
 - `--debug` shows `<redacted>` for its value and reports the source as `env:NAME`, `file:<path>`, or `stdin`.
-- Help lists `env`-backed secrets under **Environment** and `secretFiles` flags under **Flags**.
+- Help lists `secretFiles` flags under **Flags** (noting `env: NAME` when also `env`-backed) and `env`-only secrets under **Environment**.
 - `schema` names secret fields in `secrets`, maps file-enabled fields to their generated flags in `secretFiles`, and leaves out secret defaults and examples.
 
 ### Globals
@@ -685,7 +685,7 @@ Arguments:
   id  Artifact ID
 
 Flags:
-  --input <file|->  Read input fields from a JSON object
+  --input <path>  Read input fields as a JSON object from a file, or - for stdin
 
 Output fields: id (string), size (number)
 
@@ -899,17 +899,17 @@ When both `skills` and `update` are configured, `upgrade` invokes the newly inst
 
 ### Built-in flags and variables
 
-| Flag                    | Where                   | Effect                                     |
-| ----------------------- | ----------------------- | ------------------------------------------ |
-| `--json`                | Anywhere before `--`    | Machine mode                               |
-| `--format human\|json`  | Anywhere before `--`    | Choose the format                          |
-| `--agent`, `--no-agent` | Anywhere before `--`    | Override agent detection                   |
-| `--debug`               | Anywhere before `--`    | Input sources and stack traces on stderr   |
-| `-h`, `--help`          | Anywhere before `--`    | Help for the routed command or group       |
-| `--version`             | Anywhere before `--`    | Print the version                          |
-| `--input <file\|->`     | Commands                | Read input fields from JSON                |
-| `--yes`                 | Commands with `confirm` | Skip the confirmation                      |
-| `--dry-run`             | Commands with `dryRun`  | Set `ctx.dryRun` and skip the confirmation |
+| Flag                    | Where                   | Effect                                                           |
+| ----------------------- | ----------------------- | ---------------------------------------------------------------- |
+| `--json`                | Anywhere before `--`    | Machine mode                                                     |
+| `--format human\|json`  | Anywhere before `--`    | Choose the format                                                |
+| `--agent`, `--no-agent` | Anywhere before `--`    | Override agent detection                                         |
+| `--debug`               | Anywhere before `--`    | Input sources and stack traces on stderr                         |
+| `-h`, `--help`          | Anywhere before `--`    | Help for the routed command or group                             |
+| `--version`             | Anywhere before `--`    | Print the version                                                |
+| `--input <path>`        | Commands                | Read input fields as a JSON object from a file, or `-` for stdin |
+| `--yes`                 | Commands with `confirm` | Skip the confirmation                                            |
+| `--dry-run`             | Commands with `dryRun`  | Set `ctx.dryRun` and skip the confirmation                       |
 
 An input field cannot use a framework flag's name: `json`, `format`, `agent`, `input`, `yes`, `dryRun`, `debug`, `help`, or `version`. A root `schema` or `completion` command replaces the built-in one.
 
@@ -971,24 +971,24 @@ The returned `Cli` has these members:
 
 ### `defineCommand(options): Command`
 
-| Option        | Type                                        | Description                                                                                           |
-| ------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `name`        | `string`                                    | One word. The command's path is the group names plus this name.                                       |
-| `description` | `string`                                    | One line, used in help and `schema --list`.                                                           |
-| `examples`    | `string[]?`                                 | Runnable command lines, shown first in agent help.                                                    |
-| `input`       | `Schema?`                                   | Object schema for all input. Without it, the command takes no input.                                  |
-| `positionals` | `Field[]?`                                  | Input fields that may be positional, in order.                                                        |
-| `env`         | `{ [field]?: string }?`                     | Environment variables used as fallbacks.                                                              |
-| `secrets`     | `Field[]?`                                  | Fields read only from their `env` variable or `secretFiles` flag, and always redacted.                |
-| `secretFiles` | `Field[]?`                                  | Secret fields that also accept `--<field>-file <file\|->` (file path or stdin). Must be in `secrets`. |
-| `output`      | `Schema?`                                   | Schema of `data`, an object or an array. It types `ctx.ok()` and appears in `schema`.                 |
-| `errors`      | `string[]?`                                 | Codes from the CLI's `errors` registry that the command can return, besides the built-in codes.       |
-| `readOnly`    | `boolean?`                                  | Changes no state. Implies `idempotent`.                                                               |
-| `idempotent`  | `boolean?`                                  | Safe to repeat with the same input.                                                                   |
-| `confirm`     | `string \| (input) => string \| undefined`? | Confirmation reason.                                                                                  |
-| `dryRun`      | `boolean?`                                  | Supports `--dry-run`.                                                                                 |
-| `human`       | `(data) => string`?                         | Human-mode formatter for success data.                                                                |
-| `handler`     | `() => Promise<unknown>`                    | Imports the module whose default export is a `defineHandler` result.                                  |
+| Option        | Type                                        | Description                                                                                                 |
+| ------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `name`        | `string`                                    | One word. The command's path is the group names plus this name.                                             |
+| `description` | `string`                                    | One line, used in help and `schema --list`.                                                                 |
+| `examples`    | `string[]?`                                 | Runnable command lines, shown first in agent help.                                                          |
+| `input`       | `Schema?`                                   | Object schema for all input. Without it, the command takes no input.                                        |
+| `positionals` | `Field[]?`                                  | Input fields that may be positional, in order.                                                              |
+| `env`         | `{ [field]?: string }?`                     | Environment variables used as fallbacks.                                                                    |
+| `secrets`     | `Field[]?`                                  | Fields read only from their `env` variable or `secretFiles` flag, and always redacted.                      |
+| `secretFiles` | `Field[]?`                                  | Secret fields that also accept `--<field>-file <path>` (file path, or `-` for stdin). Must be in `secrets`. |
+| `output`      | `Schema?`                                   | Schema of `data`, an object or an array. It types `ctx.ok()` and appears in `schema`.                       |
+| `errors`      | `string[]?`                                 | Codes from the CLI's `errors` registry that the command can return, besides the built-in codes.             |
+| `readOnly`    | `boolean?`                                  | Changes no state. Implies `idempotent`.                                                                     |
+| `idempotent`  | `boolean?`                                  | Safe to repeat with the same input.                                                                         |
+| `confirm`     | `string \| (input) => string \| undefined`? | Confirmation reason.                                                                                        |
+| `dryRun`      | `boolean?`                                  | Supports `--dry-run`.                                                                                       |
+| `human`       | `(data) => string`?                         | Human-mode formatter for success data.                                                                      |
+| `handler`     | `() => Promise<unknown>`                    | Imports the module whose default export is a `defineHandler` result.                                        |
 
 `Schema` is `StandardSchemaV1 & StandardJSONSchemaV1`. Any library that validates and exports JSON Schema through [Standard JSON Schema](https://standardschema.dev/json-schema) works, such as zod 4 (`import * as z from 'zod'`). TypeScript checks field names, `env` keys, and `secrets` against the input schema.
 
