@@ -2,6 +2,16 @@
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "extends": ["@hugomrdias/configs/biome"],
   "files": {
-    "includes": ["!!**/.agents", "!!**/test/snapshots"]
+    "includes": [
+      "!!**/.agents",
+      "!!**/.claude",
+      "!!.github/workflows/pullfrog.yml",
+      "!!**/test/snapshots"
+    ]
+  },
+  "markdown": {
+    "parser": {
+      "frontmatter": true
+    }
   }
 }

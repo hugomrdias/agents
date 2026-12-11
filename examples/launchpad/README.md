@@ -26,18 +26,18 @@ Mock knobs are clipact [globals](../../packages/clipact/README.md#globals), decl
 
 ## Commands
 
-| Command | Shows |
-| --- | --- |
-| `sites list` | `readOnly`; `--limit` with min/max and default; cursor pagination with `nextCursor` and a `next` step; a table `human` formatter; transient `rate_limited` that becomes retryable automatically |
-| `sites get <site>` | Required positional; `not_found` from `mapError` with an agent `next` step |
-| `sites create <name>` | Regex validation with a custom message; enum flags with defaults; `region` falling back to `LAUNCHPAD_REGION`; an object field (`--meta '{"owner":"web"}'`); the whole request from `--input -`; `conflict` from `mapError` |
-| `sites delete <site>` | Static `confirm`; `--yes`; `--dry-run` returning the same shape without side effects |
-| `sites domains add <site> <domains...>` | A nested group; a variadic positional; `idempotent`; a failure with partial data (`domains`) and both `user` and `agent` next steps |
-| `deploys create <site> <paths...>` | Conditional `confirm` (only with `--prod`); `--dry-run`; a boolean flag; `ctx.log`, `ctx.progress`, and `ctx.checkpoint`; `ctx.signal` passed to the SDK; `file_not_found` listing every missing path |
-| `deploys status <deployment>` | A `next` step that depends on state |
-| `deploys resume <deployment>` | Finishing an interrupted deployment from its persisted record |
-| `whoami` | `ctx.mode`: detected agent, format, and interactivity |
-| `skills install\|status\|uninstall` | The framework's [skills commands](../../packages/clipact/README.md#agent-skills), installing [`skills/launchpad/SKILL.md`](skills/launchpad/SKILL.md) into `.agents/skills` and `.claude/skills` |
+| Command                                 | Shows                                                                                                                                                                                                                       |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sites list`                            | `readOnly`; `--limit` with min/max and default; cursor pagination with `nextCursor` and a `next` step; a table `human` formatter; transient `rate_limited` that becomes retryable automatically                             |
+| `sites get <site>`                      | Required positional; `not_found` from `mapError` with an agent `next` step                                                                                                                                                  |
+| `sites create <name>`                   | Regex validation with a custom message; enum flags with defaults; `region` falling back to `LAUNCHPAD_REGION`; an object field (`--meta '{"owner":"web"}'`); the whole request from `--input -`; `conflict` from `mapError` |
+| `sites delete <site>`                   | Static `confirm`; `--yes`; `--dry-run` returning the same shape without side effects                                                                                                                                        |
+| `sites domains add <site> <domains...>` | A nested group; a variadic positional; `idempotent`; a failure with partial data (`domains`) and both `user` and `agent` next steps                                                                                         |
+| `deploys create <site> <paths...>`      | Conditional `confirm` (only with `--prod`); `--dry-run`; a boolean flag; `ctx.log`, `ctx.progress`, and `ctx.checkpoint`; `ctx.signal` passed to the SDK; `file_not_found` listing every missing path                       |
+| `deploys status <deployment>`           | A `next` step that depends on state                                                                                                                                                                                         |
+| `deploys resume <deployment>`           | Finishing an interrupted deployment from its persisted record                                                                                                                                                               |
+| `whoami`                                | `ctx.mode`: detected agent, format, and interactivity                                                                                                                                                                       |
+| `skills install\|status\|uninstall`     | The framework's [skills commands](../../packages/clipact/README.md#agent-skills), installing [`skills/launchpad/SKILL.md`](skills/launchpad/SKILL.md) into `.agents/skills` and `.claude/skills`                            |
 
 Every API command shares the `token` and `team` fields from [`src/commands/shared.ts`](src/commands/shared.ts): `token` is a secret read only from `LAUNCHPAD_TOKEN`, and `team` falls back to `LAUNCHPAD_TEAM`. There are no global options or middleware; [`src/handlers/client.ts`](src/handlers/client.ts) is a plain function each handler calls.
 
@@ -64,13 +64,58 @@ Without `--json`, a terminal gets human output: a rewritten status line while up
 **Failures that need a human.** Attaching `shop.com` succeeds, but the domain cannot serve traffic until someone adds a DNS record, so the command fails with `verification_pending`. A failed result carries no `data`, so the attached domains go in `error.details`, whose shape the error registry in [`src/errors.ts`](src/errors.ts) declares:
 
 ```json
-{"error":{"code":"verification_pending","message":"1 domain(s) need a DNS TXT record before they serve traffic.","retryable":false,"details":{"domains":[{"name":"blog.example","verified":true,"txtRecord":"launchpad-verify=site_1"},{"name":"shop.com","verified":false,"txtRecord":"launchpad-verify=site_1"}]}},"next":[{"by":"user","description":"Add a TXT record on shop.com with the value \"launchpad-verify=site_1\""},{"by":"agent","command":"launchpad sites domains add my-blog shop.com","description":"Recheck verification after the DNS change (safe to repeat)"}]}
+{
+  "error": {
+    "code": "verification_pending",
+    "message": "1 domain(s) need a DNS TXT record before they serve traffic.",
+    "retryable": false,
+    "details": {
+      "domains": [
+        {
+          "name": "blog.example",
+          "verified": true,
+          "txtRecord": "launchpad-verify=site_1"
+        },
+        {
+          "name": "shop.com",
+          "verified": false,
+          "txtRecord": "launchpad-verify=site_1"
+        }
+      ]
+    }
+  },
+  "next": [
+    {
+      "by": "user",
+      "description": "Add a TXT record on shop.com with the value \"launchpad-verify=site_1\""
+    },
+    {
+      "by": "agent",
+      "command": "launchpad sites domains add my-blog shop.com",
+      "description": "Recheck verification after the DNS change (safe to repeat)"
+    }
+  ]
+}
 ```
 
 **Confirmation for agents.** Without a human at the terminal, a production deploy stops and hands the decision to the user:
 
 ```json
-{"error":{"code":"confirmation_required","message":"Replaces the live production site \"my-blog\". Confirm with --yes.","retryable":false,"details":{"reason":"Replaces the live production site \"my-blog\"."}},"next":[{"by":"user","command":"launchpad deploys create my-blog ./dist --prod --yes","description":"Approve this action, then run it with --yes"}]}
+{
+  "error": {
+    "code": "confirmation_required",
+    "message": "Replaces the live production site \"my-blog\". Confirm with --yes.",
+    "retryable": false,
+    "details": { "reason": "Replaces the live production site \"my-blog\"." }
+  },
+  "next": [
+    {
+      "by": "user",
+      "command": "launchpad deploys create my-blog ./dist --prod --yes",
+      "description": "Approve this action, then run it with --yes"
+    }
+  ]
+}
 ```
 
 **Error mapping.** [`src/map-error.ts`](src/map-error.ts) is imported only when a handler throws an SDK error, so `--help` and `schema` never load the SDK.
@@ -101,13 +146,13 @@ test/contract.test.ts     output-contract sweep and module-load tracing against 
 
 `pnpm bench` after `pnpm build`, on Node.js v26.10.0 (Apple Silicon, warm cache, median of 25 runs):
 
-| Command | Time | Over `node -e ''` |
-| --- | --- | --- |
-| `node -e ''` | 59.6 ms | |
-| `--version` | 70.4 ms | +10.8 ms |
-| `--help` | 73.2 ms | +13.6 ms |
-| `schema sites create` | 74.0 ms | +14.4 ms |
-| `sites list` (loads a handler and the SDK) | 73.0 ms | +13.4 ms |
+| Command                                    | Time    | Over `node -e ''` |
+| ------------------------------------------ | ------- | ----------------- |
+| `node -e ''`                               | 59.6 ms |                   |
+| `--version`                                | 70.4 ms | +10.8 ms          |
+| `--help`                                   | 73.2 ms | +13.6 ms          |
+| `schema sites create`                      | 74.0 ms | +14.4 ms          |
+| `sites list` (loads a handler and the SDK) | 73.0 ms | +13.4 ms          |
 
 `--version` slightly exceeds the design's 10 ms budget, because the entry chunk loads zod and every definition before routing. A CLI that needs less can precompute help and schema output at build time, as the [design](../../docs/agent-cli/framework-design.md#performance-budget) describes.
 
