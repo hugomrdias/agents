@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.8.0](https://github.com/hugomrdias/agents/compare/clipact-v0.7.0...clipact-v0.8.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **clipact:** noninteractive `confirmation_required` results now return two `next` steps instead of one; the `--yes` command moved from `next[0]` (`by: "user"`) to `next[1]` (`by: "agent"`).
+
+### Features
+
+* **clipact:** add ctx.prompt and share EOF-safe prompt reader with confirm ([#22](https://github.com/hugomrdias/agents/issues/22)) ([34233fa](https://github.com/hugomrdias/agents/commit/34233fa2d8420827656cf53f795bb2005a5fd819))
+* **clipact:** add opt-in update checks, notices, upgrade command, and global skill refresh ([#24](https://github.com/hugomrdias/agents/issues/24)) ([bc161de](https://github.com/hugomrdias/agents/commit/bc161de5c7bd9cd379411586ab8c88186821dd1f))
+* **clipact:** support opt-in file and stdin input for secrets ([#27](https://github.com/hugomrdias/agents/issues/27)) ([2623966](https://github.com/hugomrdias/agents/commit/2623966ee13d016b1c70f54eb6c91f9cd46a7b43))
+
+
+### Bug Fixes
+
+* **clipact:** split confirmation_required next steps into user approval and agent rerun ([#26](https://github.com/hugomrdias/agents/issues/26)) ([0744971](https://github.com/hugomrdias/agents/commit/0744971914943183a57def0cb5d1f0c20f25c909))
+
 ## [0.7.0](https://github.com/hugomrdias/agents/compare/clipact-v0.6.0...clipact-v0.7.0) (2026-10-20)
 
 
