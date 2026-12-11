@@ -109,7 +109,7 @@ const RUNTIME_BINARY_RE =
 const SCRIPT_PATH_RE =
   /(\.(m|c)?[jt]sx?$|(^|\/)(node_modules|_npx|dlx|dlx-[^/]+|bunx-[^/]+)(\/|$))/i
 const GLOBAL_LAYOUT_RE =
-  /(^|\/)(lib\/node_modules|pnpm\/global|pnpm-global|Library\/pnpm\/(global|store)|\.bun\/install\/global|\.?yarn\/global|\.npm-global)(\/|$)/i
+  /(^\/(usr\/local|usr|opt\/homebrew|opt\/local)\/lib\/node_modules(\/|$)|(^|\/)(\.nvm|nvm|fnm|volta|asdf|mise|\.nodenv)\/.*\/lib\/node_modules(\/|$)|(^|\/)(AppData\/Roaming\/npm\/node_modules|pnpm\/global|pnpm-global|Library\/pnpm\/(global|store)|\.bun\/install\/global|\.?yarn\/global|\.npm-global)(\/|$))/i
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const UPGRADE_FETCH_TIMEOUT_MS = 30_000
 const SKILL_REFRESH_TIMEOUT_MS = 15_000
@@ -119,8 +119,24 @@ function isRuntimeBinary(execBase: string): boolean {
   return RUNTIME_BINARY_RE.test(execBase)
 }
 
+/**
+ * Derives `<prefix>/lib/node_modules` from a runtime path living under
+ * `<prefix>/bin/<runtime>`.
+ */
+function runtimeGlobalModules(execPath: string): string | undefined {
+  const match = /^(.+)\/bin\/[^/]+$/.exec(execPath)
+  if (!match?.[1]) {
+    return undefined
+  }
+  return `${match[1]}/lib/node_modules`
+}
+
 /** Returns `true` when a POSIX path lives under a known global package-manager prefix. */
-function isGlobalPackagePath(candidate: string, env: Env): boolean {
+function isGlobalPackagePath(
+  candidate: string,
+  env: Env,
+  execPaths: string[]
+): boolean {
   if (GLOBAL_LAYOUT_RE.test(candidate)) {
     return true
   }
@@ -129,6 +145,7 @@ function isGlobalPackagePath(candidate: string, env: Env): boolean {
     env.PNPM_HOME,
     env.NVM_DIR,
     env.BUN_INSTALL ? `${toPosix(env.BUN_INSTALL)}/install/global` : undefined,
+    ...execPaths.map(runtimeGlobalModules),
   ]
   for (const raw of prefixes) {
     const trimmed = raw?.trim()
@@ -149,7 +166,12 @@ function isGlobalPackagePath(candidate: string, env: Env): boolean {
  * `ownerDir` is `normCwd` or one of its non-root ancestors, and is not a known
  * global install prefix.
  */
-function isLocalInstall(paths: string[], normCwd: string, env: Env): boolean {
+function isLocalInstall(
+  paths: string[],
+  normCwd: string,
+  env: Env,
+  execPaths: string[]
+): boolean {
   if (!normCwd) {
     return false
   }
@@ -157,7 +179,9 @@ function isLocalInstall(paths: string[], normCwd: string, env: Env): boolean {
   if (cleanCwd.length === 0 || /^[a-z]:$/i.test(cleanCwd)) {
     return false
   }
-  if (paths.some((candidate) => isGlobalPackagePath(candidate, env))) {
+  if (
+    paths.some((candidate) => isGlobalPackagePath(candidate, env, execPaths))
+  ) {
     return false
   }
   for (const candidate of paths) {
@@ -187,6 +211,18 @@ function spawnPackageManagerBin(
     return `${bin}.cmd`
   }
   return bin
+}
+
+/**
+ * Returns `true` when `command` needs `shell: true` on `platform` (Windows
+ * `.cmd` and `.bat` batch wrappers reject direct `spawn` with `EINVAL` since
+ * Node's CVE-2024-27980 fix).
+ */
+export function needsWindowsBatchShell(
+  command: string,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  return platform === 'win32' && /\.(cmd|bat)$/i.test(command)
 }
 
 /** Converts platform path separators to `/` for uniform matching. */
@@ -333,7 +369,7 @@ export function detectInstallMethod(
 
   const cwd = options.cwd ?? safeCwd()
   const normCwd = cwd ? toPosix(safeRealpath(cwd, realpathFn)) : ''
-  const isLocal = isLocalInstall(paths, normCwd, env)
+  const isLocal = isLocalInstall(paths, normCwd, env, [normExec, realExec])
 
   return {
     installMethod: 'npm',
@@ -945,6 +981,7 @@ function defaultExecCommand(
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       signal: options.signal,
+      ...(needsWindowsBatchShell(command) ? { shell: true } : {}),
     })
     let stdout = ''
     let stderr = ''

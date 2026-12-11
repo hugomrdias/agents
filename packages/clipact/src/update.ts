@@ -163,6 +163,8 @@ export function isNewerVersion(candidate: string, current: string): boolean {
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+const NPM_PACKAGE_NAME_RE =
+  /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/i
 
 /**
  * Returns `true` when `raw` is an `https:` URL, or an `http:` URL targeting a
@@ -183,6 +185,11 @@ export function isAllowedUpdateUrl(raw: string): boolean {
 
 /** Validates the `update` option passed to `defineCli`. */
 export function validateUpdateOptions(update: UpdateOptions): void {
+  if (update.npm !== undefined && !NPM_PACKAGE_NAME_RE.test(update.npm)) {
+    throw new TypeError(
+      `update.npm "${update.npm}" must be a valid npm package name`
+    )
+  }
   if (
     update.intervalMs !== undefined &&
     (!Number.isFinite(update.intervalMs) || update.intervalMs <= 0)

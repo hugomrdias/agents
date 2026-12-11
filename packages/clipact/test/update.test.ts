@@ -45,6 +45,7 @@ import {
   checkUpdateSuppression,
   detectInstallMethod,
   formatUpdateNotice,
+  needsWindowsBatchShell,
   readUpdateCacheSync,
   replaceStandaloneBinary,
   runUpdateWorker,
@@ -1667,6 +1668,31 @@ describe('skill refresh on upgrade', () => {
     assert.deepEqual(
       detectInstallMethod({
         execPath: '/usr/local/bin/node',
+        argv1: '/Users/alice/src/lib/node_modules/.bin/acme',
+        env: {},
+        cwd: '/Users/alice/src/lib',
+        realpathSync: (p) => p,
+      }),
+      {
+        installMethod: 'npm',
+        packageManager: 'npm',
+        isLocal: true,
+        isCompiled: false,
+      }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/custom/node-prefix/bin/node',
+        argv1: '/custom/node-prefix/lib/node_modules/acme/bin/acme.js',
+        env: {},
+        cwd: '/custom/node-prefix/lib',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/usr/local/bin/node',
         argv1: '/workspace/monorepo/node_modules/.bin/acme',
         env: { npm_config_user_agent: 'pnpm/11.0.0' },
         cwd: '/workspace/monorepo/packages/app',
@@ -1867,5 +1893,13 @@ describe('skill refresh on upgrade', () => {
       'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\acme\\bin\\acme.js'
     )
     assert.equal(calls[1]?.args[1], 'skills')
+    assert.equal(needsWindowsBatchShell('npm.cmd', 'win32'), true)
+    assert.equal(needsWindowsBatchShell('pnpm.cmd', 'win32'), true)
+    assert.equal(needsWindowsBatchShell('bun', 'win32'), false)
+    assert.equal(needsWindowsBatchShell('npm.cmd', 'linux'), false)
+    assert.throws(
+      () => makeCli({ npm: 'acme & calc' }),
+      /must be a valid npm package name/
+    )
   })
 })
