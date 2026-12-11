@@ -398,7 +398,7 @@ function resolveArgv1(runtime?: UpdateRuntime): string | undefined {
 
 /**
  * Runs {@link detectInstallMethod} with `env` and any overrides on `runtime`,
- * forwarding `argv1` only when explicitly present on `runtime`.
+ * resolving `argv1` via {@link resolveArgv1}.
  */
 function detectInstallFromRuntime(
   env: Env,
@@ -406,7 +406,7 @@ function detectInstallFromRuntime(
 ): DetectedInstall {
   return detectInstallMethod({
     execPath: runtime?.execPath,
-    ...(runtime && 'argv1' in runtime ? { argv1: runtime.argv1 } : {}),
+    argv1: resolveArgv1(runtime),
     env,
     cwd: runtime?.cwd,
     realpathSync: runtime?.realpathSync,
