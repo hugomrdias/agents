@@ -55,7 +55,7 @@ export interface CommandOptions<
   secrets?: FieldOf<I>[]
   /**
    * Secret fields that may also be read from a file path or stdin (`-`) via a
-   * generated `--<field>-file <file|->` flag. Every entry must also be listed
+   * generated `--<field>-file <path>` flag. Every entry must also be listed
    * in `secrets`.
    *
    * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#secrets

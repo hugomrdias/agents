@@ -687,6 +687,10 @@ describe('discovery', () => {
     )
     assert.match(
       human.stdout,
+      /--input <path> +Read input fields as a JSON object from a file, or - for stdin/
+    )
+    assert.match(
+      human.stdout,
       /ACME_PRIVATE_KEY +Signing key \(secret, required\)/
     )
     assert.match(human.stdout, /Global flags:/)
@@ -696,6 +700,10 @@ describe('discovery', () => {
     assert.match(
       agent.stdout,
       /^acme artifacts put: Publish a file and return a link\n\nExamples:/
+    )
+    assert.match(
+      agent.stdout,
+      /--input <path> +Read input fields as a JSON object from a file, or - for stdin/
     )
     assert.match(
       agent.stdout,
