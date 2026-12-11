@@ -207,6 +207,11 @@ export function commandSchema(
     secrets: spec.fields
       .filter((field) => field.secret)
       .map((field) => field.name),
+    secretFiles: Object.fromEntries(
+      spec.fields.flatMap((field) =>
+        field.secretFileFlag ? [[field.name, `--${field.secretFileFlag}`]] : []
+      )
+    ),
     readOnly: command.readOnly === true,
     idempotent: command.idempotent === true,
     confirm,

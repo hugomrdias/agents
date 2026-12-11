@@ -33,6 +33,8 @@ export interface FieldSpec {
   variadic: boolean
   env: string | undefined
   secret: boolean
+  /** Flag name without dashes for reading a secret from a file or stdin, such as `grant-file`. */
+  secretFileFlag: string | undefined
 }
 
 /** A command's resolved fields and JSON Schemas. */
@@ -47,6 +49,8 @@ export interface CommandSpec {
   positionals: FieldSpec[]
   byName: Map<string, FieldSpec>
   byFlag: Map<string, FieldSpec>
+  /** Maps a secret file flag name without dashes, such as `grant-file`, to its field. */
+  bySecretFileFlag: Map<string, FieldSpec>
   /** Declared error codes followed by the built-in ones. */
   errors: string[]
 }
@@ -91,6 +95,7 @@ export function resolveSpec(command: AnyCommand, path: string): CommandSpec {
     {
       env: command.env ?? {},
       secrets: command.secrets ?? [],
+      secretFiles: command.secretFiles ?? [],
       positionals: positionalNames,
     },
     path
@@ -130,21 +135,37 @@ export function resolveSpec(command: AnyCommand, path: string): CommandSpec {
   }
 
   const byFlag = new Map<string, FieldSpec>()
+  const bySecretFileFlag = new Map<string, FieldSpec>()
+  const checkFlag = (name: string, label: string, field: FieldSpec) => {
+    if (FRAMEWORK_FLAGS.some((flag) => flag.name === name)) {
+      throw new DefinitionError(
+        path,
+        `${label} clashes with the framework flag --${name}`
+      )
+    }
+    const existing = byFlag.get(name) ?? bySecretFileFlag.get(name)
+    if (existing) {
+      throw new DefinitionError(
+        path,
+        existing.flag === name && field.flag === name
+          ? `fields "${existing.name}" and "${field.name}" both use --${name}`
+          : `${label} clashes with field "${existing.name}"`
+      )
+    }
+  }
   for (const field of fields) {
-    if (FRAMEWORK_FLAGS.some((flag) => flag.name === field.flag)) {
-      throw new DefinitionError(
-        path,
-        `field "${field.name}" clashes with the framework flag --${field.flag}`
-      )
-    }
-    const other = byFlag.get(field.flag)
-    if (other) {
-      throw new DefinitionError(
-        path,
-        `fields "${other.name}" and "${field.name}" both use --${field.flag}`
-      )
-    }
+    checkFlag(field.flag, `field "${field.name}"`, field)
     byFlag.set(field.flag, field)
+  }
+  for (const field of fields) {
+    if (field.secretFileFlag) {
+      checkFlag(
+        field.secretFileFlag,
+        `secret file flag --${field.secretFileFlag} of "${field.name}"`,
+        field
+      )
+      bySecretFileFlag.set(field.secretFileFlag, field)
+    }
   }
 
   let outputJsonSchema: JsonSchema | undefined
@@ -162,6 +183,7 @@ export function resolveSpec(command: AnyCommand, path: string): CommandSpec {
     positionals,
     byName,
     byFlag,
+    bySecretFileFlag,
     errors: [...(command.errors ?? []), ...BUILTIN_ERROR_CODES],
   }
   cache.set(command, spec)
@@ -172,6 +194,7 @@ export function resolveSpec(command: AnyCommand, path: string): CommandSpec {
 export interface FieldOptions {
   env: Record<string, string | undefined>
   secrets: string[]
+  secretFiles?: string[]
   positionals: string[]
 }
 
@@ -196,10 +219,24 @@ export function resolveFields(
   const required = new Set((inputJsonSchema.required ?? []) as string[])
   const { env, positionals } = options
   const secrets = new Set(options.secrets)
+  const secretFiles = new Set(options.secretFiles ?? [])
 
-  for (const name of [...positionals, ...secrets, ...Object.keys(env)]) {
+  for (const name of [
+    ...positionals,
+    ...secrets,
+    ...secretFiles,
+    ...Object.keys(env),
+  ]) {
     if (!(name in properties)) {
       throw new DefinitionError(path, `"${name}" is not an input field`)
+    }
+  }
+  for (const name of secretFiles) {
+    if (!secrets.has(name)) {
+      throw new DefinitionError(
+        path,
+        `secret file field "${name}" must also be listed in secrets`
+      )
     }
   }
 
@@ -212,9 +249,10 @@ export function resolveFields(
           ? deref((resolved.items ?? {}) as JsonSchema, inputJsonSchema)
           : undefined
       const index = positionals.indexOf(name)
+      const flag = toFlag(name)
       return {
         name,
-        flag: toFlag(name),
+        flag,
         kind,
         itemKind: items ? kindOf(items, inputJsonSchema) : 'unknown',
         required: required.has(name),
@@ -228,6 +266,7 @@ export function resolveFields(
           index !== -1 && index === positionals.length - 1 && kind === 'array',
         env: env[name],
         secret: secrets.has(name),
+        secretFileFlag: secretFiles.has(name) ? `${flag}-file` : undefined,
       }
     }
   )

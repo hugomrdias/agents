@@ -85,6 +85,27 @@ describe('definitions', () => {
         }),
       /needs an env mapping/
     )
+    assert.throws(
+      () =>
+        defineCommand({
+          name: 'x',
+          description: '',
+          input: z.object({ token: z.string() }),
+          secretFiles: ['token'],
+          handler: noop,
+        }),
+      /must also be listed in secrets/
+    )
+    assert.doesNotThrow(() =>
+      defineCommand({
+        name: 'x',
+        description: '',
+        input: z.object({ token: z.string() }),
+        secrets: ['token'],
+        secretFiles: ['token'],
+        handler: noop,
+      })
+    )
   })
 
   const cases: [string, () => AnyCommand, RegExp][] = [
@@ -145,6 +166,33 @@ describe('definitions', () => {
           handler: noop,
         }),
       /fields "rpcUrl" and "rpcURL" both use --rpc-url/,
+    ],
+    [
+      'secret file flag clashing with another input field',
+      () =>
+        defineCommand({
+          name: 'x',
+          description: '',
+          input: z.object({ grant: z.string(), grantFile: z.string() }),
+          secrets: ['grant'],
+          secretFiles: ['grant'],
+          handler: noop,
+        }),
+      /secret file flag --grant-file of "grant" clashes with field "grantFile"/,
+    ],
+    [
+      'secret file field listed as positional',
+      () =>
+        defineCommand({
+          name: 'x',
+          description: '',
+          input: z.object({ grant: z.string() }),
+          positionals: ['grant'],
+          secrets: ['grant'],
+          secretFiles: ['grant'],
+          handler: noop,
+        }),
+      /secret "grant" cannot be positional/,
     ],
   ]
   for (const [name, create, message] of cases) {
