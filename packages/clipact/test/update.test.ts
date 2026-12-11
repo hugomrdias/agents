@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rm,
   stat,
   symlink,
   utimes,
@@ -15,7 +16,7 @@ import {
 import { createServer, type RequestListener, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import * as z from 'zod'
@@ -71,18 +72,22 @@ const UPDATE_BIN = fileURLToPath(
 const SKILLS_DIR = new URL('./fixtures/skills/', import.meta.url)
 
 /** A stream that captures writes and exposes a configurable `isTTY` flag. */
-class CaptureStream implements OutputStream {
+class CaptureStream extends Writable implements OutputStream {
   text = ''
   isTTY: boolean
 
   constructor(isTTY: boolean) {
+    super()
     this.isTTY = isTTY
   }
 
-  write(chunk: string, callback?: (error?: Error | null) => void): boolean {
-    this.text += chunk
-    callback?.()
-    return true
+  override _write(
+    chunk: Buffer | string,
+    _encoding: BufferEncoding,
+    callback: (error?: Error | null) => void
+  ): void {
+    this.text += String(chunk)
+    callback()
   }
 }
 
@@ -267,7 +272,7 @@ describe('update configuration, help, and schema', () => {
     )
     assert.throws(
       () => makeCli({ manifestUrl: 'file:///tmp/latest.json' }),
-      /update\.manifestUrl .* must use http: or https:/
+      /update\.manifestUrl .* must use https:/
     )
   })
 
@@ -1541,7 +1546,7 @@ describe('skill refresh on upgrade', () => {
     const markerFile = join(root, 'skills-refreshed.txt')
     const v2Script = [
       `#!${process.execPath}`,
-      `import { writeFileSync } from 'node:fs'`,
+      `const { writeFileSync } = require('node:fs')`,
       `const args = process.argv.slice(2)`,
       `if (args[0] === 'skills' && args[1] === 'status' && args.includes('global')) {`,
       `  process.stdout.write(JSON.stringify({ data: { version: '2.0.0', skills: [{ name: 'acme', scope: 'global', target: 'claude', path: ${JSON.stringify(join(home, '.claude/skills/acme'))}, status: 'stale', version: '1.0.0' }] } }) + '\\n')`,
@@ -1605,5 +1610,262 @@ describe('skill refresh on upgrade', () => {
       await readFile(markerFile, 'utf8'),
       'skills install --scope global --target claude --json'
     )
+  })
+
+  test('never classifies global installs as local when cwd is home or /', () => {
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/Users/alice/.nvm/versions/node/v24.0.0/bin/node',
+        argv1:
+          '/Users/alice/.nvm/versions/node/v24.0.0/lib/node_modules/acme/bin/acme.js',
+        env: {},
+        cwd: '/Users/alice',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/usr/local/bin/node',
+        argv1: '/usr/local/lib/node_modules/acme/bin/acme.js',
+        env: {},
+        cwd: '/',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/Users/alice/.bun/bin/bun',
+        argv1: '/Users/alice/.bun/install/global/node_modules/acme/bin/acme.js',
+        env: {},
+        cwd: '/Users/alice',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'bun', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/usr/local/bin/node',
+        argv1: '/Users/alice/Library/pnpm/global/5/node_modules/acme/bin.js',
+        env: {},
+        cwd: '/Users/alice',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'pnpm', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/usr/local/bin/node',
+        argv1: '/Users/alice/.npm-global/lib/node_modules/acme/bin.js',
+        env: {},
+        cwd: '/Users/alice',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/usr/local/bin/node',
+        argv1: '/workspace/monorepo/node_modules/.bin/acme',
+        env: { npm_config_user_agent: 'pnpm/11.0.0' },
+        cwd: '/workspace/monorepo/packages/app',
+        realpathSync: (p) => p,
+      }),
+      {
+        installMethod: 'npm',
+        packageManager: 'pnpm',
+        isLocal: true,
+        isCompiled: false,
+      }
+    )
+  })
+
+  test('does not misclassify versioned node or script hosts as standalone binaries', () => {
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/usr/local/bin/node22',
+        argv1: '/usr/local/lib/node_modules/acme/bin/acme.js',
+        env: {},
+        cwd: '/tmp',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/usr/local/bin/node-lts',
+        argv1: '/usr/local/lib/node_modules/acme/bin/acme.js',
+        env: {},
+        cwd: '/tmp',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false }
+    )
+    assert.deepEqual(
+      detectInstallMethod({
+        execPath: '/Applications/Host.app/Contents/MacOS/custom-host',
+        argv1: '/usr/local/lib/node_modules/acme/bin/acme.js',
+        env: {},
+        cwd: '/tmp',
+        realpathSync: (p) => p,
+      }),
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false }
+    )
+  })
+
+  test('rejects non-loopback http: manifestUrl and release asset URLs', async () => {
+    assert.throws(
+      () =>
+        makeCli({
+          manifestUrl: 'http://example.com/latest.json',
+        }),
+      /https:/
+    )
+    const dir = await mkdtemp(join(tmpdir(), 'clipact-asset-url-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const targetPath = join(dir, 'acme')
+    await writeFile(targetPath, 'old')
+    let fetched = false
+    await assert.rejects(
+      () =>
+        replaceStandaloneBinary({
+          asset: {
+            url: 'http://example.com/acme-v2',
+            sha256: 'a'.repeat(64),
+          },
+          targetPath,
+          fetch: () => {
+            fetched = true
+            return Promise.resolve(new Response('bad'))
+          },
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed' &&
+        /https:/.test(error.message)
+    )
+    assert.equal(fetched, false)
+  })
+
+  test('does not print a stale-skill notice after human-mode upgrade refreshes global skills', async () => {
+    const binDir = join(root, 'human-bin')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme')
+    await writeFile(fakeBin, '#!/bin/sh\necho old\n', { mode: 0o755 })
+
+    // Pre-install global claude skill at v1.0.0 inside the suite's HOME so
+    // staleNotice (which reads os.homedir()) would inspect it if not skipped.
+    const claudeSkillDir = join(home, '.claude', 'skills', 'acme')
+    await mkdir(claudeSkillDir, { recursive: true })
+    const oldSkill = '---\nname: acme\ndescription: v1\n---\n'
+    await writeFile(join(claudeSkillDir, 'SKILL.md'), oldSkill)
+    await writeFile(
+      join(claudeSkillDir, '.clipact.json'),
+      JSON.stringify({
+        cli: 'acme',
+        version: '1.0.0',
+        files: { 'SKILL.md': sha256(Buffer.from(oldSkill)) },
+      })
+    )
+
+    // v2 binary updates the global skill manifest to version 2.0.0.
+    const newSkill = '---\nname: acme\ndescription: v2\n---\n'
+    const newDigest = sha256(Buffer.from(newSkill))
+    const v2Script = [
+      `#!${process.execPath}`,
+      `const { writeFileSync } = require('node:fs')`,
+      `const args = process.argv.slice(2)`,
+      `if (args[0] === 'skills' && args[1] === 'status' && args.includes('global')) {`,
+      `  process.stdout.write(JSON.stringify({ data: { version: '2.0.0', skills: [{ name: 'acme', scope: 'global', target: 'claude', path: ${JSON.stringify(claudeSkillDir)}, status: 'stale', version: '1.0.0' }] } }) + '\\n')`,
+      `} else if (args[0] === 'skills' && args[1] === 'install') {`,
+      `  writeFileSync(${JSON.stringify(join(claudeSkillDir, 'SKILL.md'))}, ${JSON.stringify(newSkill)})`,
+      `  writeFileSync(${JSON.stringify(join(claudeSkillDir, '.clipact.json'))}, JSON.stringify({ cli: 'acme', version: '2.0.0', files: { 'SKILL.md': ${JSON.stringify(newDigest)} } }))`,
+      `  process.stdout.write(JSON.stringify({ data: { scope: 'global', skills: [{ name: 'acme', target: 'claude', path: ${JSON.stringify(claudeSkillDir)}, action: 'updated' }] } }) + '\\n')`,
+      `} else {`,
+      `  process.stdout.write(JSON.stringify({ data: { version: '2.0.0', skills: [] } }) + '\\n')`,
+      `}`,
+    ].join('\n')
+    const v2Bytes = Buffer.from(`${v2Script}\n`)
+    const digest = sha256(v2Bytes)
+    const platformKey = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
+
+    const server = await startServer((req, res) => {
+      if (req.url === '/latest.json') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            version: '2.0.0',
+            platforms: {
+              [platformKey]: { url: `${server.url}/acme-v2`, sha256: digest },
+            },
+          })
+        )
+        return
+      }
+      res.writeHead(200)
+      res.end(v2Bytes)
+    })
+    closers.push(server.close)
+
+    const cli = makeCli(
+      { manifestUrl: `${server.url}/latest.json` },
+      { version: '1.0.0', skills: SKILLS_DIR }
+    )
+    const res = await executeCli(cli, ['upgrade'], {
+      env,
+      stdoutTTY: true,
+      stderrTTY: true,
+      runtime: {
+        execPath: fakeBin,
+        argv1: '/$bunfs/root/acme',
+      },
+    })
+    assert.equal(res.exitCode, 0, `stdout=${res.stdout}\nstderr=${res.stderr}`)
+    assert.match(res.stdout, /Upgraded 1\.0\.0 -> 2\.0\.0\./)
+    assert.doesNotMatch(res.stderr, /is from version 2\.0\.0/)
+  })
+
+  test('npm upgrade spawns npm.cmd on win32 and prefers execPath + argv1 for skill refresh', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clipact-npm-win32-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const calls: Array<{ cmd: string; args: string[] }> = []
+    const cli = makeCli({ npm: 'acme' }, { skills: SKILLS_DIR })
+    const res = await executeCli(cli, ['upgrade', '2.0.0', '--json'], {
+      env: { ACME_CONFIG_DIR: join(dir, 'cfg') },
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        platform: 'win32',
+        execPath: 'C:\\Program Files\\nodejs\\node.exe',
+        argv1:
+          'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\acme\\bin\\acme.js',
+        realpathSync: (p) => p,
+        execCommand: (cmd, args) => {
+          calls.push({ cmd, args })
+          if (args.includes('status')) {
+            return Promise.resolve({
+              exitCode: 0,
+              stdout: JSON.stringify({
+                data: { version: '2.0.0', skills: [] },
+              }),
+              stderr: '',
+            })
+          }
+          return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' })
+        },
+      },
+    })
+    assertContract(res)
+    assert.equal(res.exitCode, 0)
+    assert.equal(calls[0]?.cmd, 'npm.cmd')
+    assert.deepEqual(calls[0]?.args, ['install', '--global', 'acme@2.0.0'])
+    assert.equal(calls[1]?.cmd, 'C:\\Program Files\\nodejs\\node.exe')
+    assert.equal(
+      calls[1]?.args[0],
+      'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\acme\\bin\\acme.js'
+    )
+    assert.equal(calls[1]?.args[1], 'skills')
   })
 })

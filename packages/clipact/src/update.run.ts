@@ -23,6 +23,7 @@ import { ensureDir, resolveDir } from './storage.ts'
 import {
   DEFAULT_UPDATE_INTERVAL_MS,
   INTERNAL_UPDATE_CHECK_ENV,
+  isAllowedUpdateUrl,
   isNewerVersion,
   isValidSemver,
   normalizeVersion,
@@ -103,10 +104,90 @@ export interface UpdateSuppression {
   disabledBy?: string
 }
 
-const RUNTIME_NAMES = new Set(['node', 'nodejs', 'bun', 'deno', 'iojs'])
+const RUNTIME_BINARY_RE =
+  /^(node(js)?|bun|deno|iojs|electron)([.\-_v]?\d.*|-lts|-current|-canary|-beta|-rc.*)?$/i
+const SCRIPT_PATH_RE =
+  /(\.(m|c)?[jt]sx?$|(^|\/)(node_modules|_npx|dlx|dlx-[^/]+|bunx-[^/]+)(\/|$))/i
+const GLOBAL_LAYOUT_RE =
+  /(^|\/)(lib\/node_modules|pnpm\/global|pnpm-global|Library\/pnpm\/(global|store)|\.bun\/install\/global|\.?yarn\/global|\.npm-global)(\/|$)/i
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const UPGRADE_FETCH_TIMEOUT_MS = 30_000
 const SKILL_REFRESH_TIMEOUT_MS = 15_000
+
+/** Returns `true` when `execBase` names a JS runtime binary rather than a compiled CLI. */
+function isRuntimeBinary(execBase: string): boolean {
+  return RUNTIME_BINARY_RE.test(execBase)
+}
+
+/** Returns `true` when a POSIX path lives under a known global package-manager prefix. */
+function isGlobalPackagePath(candidate: string, env: Env): boolean {
+  if (GLOBAL_LAYOUT_RE.test(candidate)) {
+    return true
+  }
+  const prefixes = [
+    env.npm_config_prefix,
+    env.PNPM_HOME,
+    env.NVM_DIR,
+    env.BUN_INSTALL ? `${toPosix(env.BUN_INSTALL)}/install/global` : undefined,
+  ]
+  for (const raw of prefixes) {
+    const trimmed = raw?.trim()
+    if (!trimmed) continue
+    const normalized = toPosix(trimmed).replace(/\/+$/, '')
+    if (
+      normalized.length > 0 &&
+      (candidate === normalized || candidate.startsWith(`${normalized}/`))
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Returns `true` when a script lives under `<ownerDir>/node_modules/` where
+ * `ownerDir` is `normCwd` or one of its non-root ancestors, and is not a known
+ * global install prefix.
+ */
+function isLocalInstall(paths: string[], normCwd: string, env: Env): boolean {
+  if (!normCwd) {
+    return false
+  }
+  const cleanCwd = normCwd.replace(/\/+$/, '')
+  if (cleanCwd.length === 0 || /^[a-z]:$/i.test(cleanCwd)) {
+    return false
+  }
+  if (paths.some((candidate) => isGlobalPackagePath(candidate, env))) {
+    return false
+  }
+  for (const candidate of paths) {
+    const marker = candidate.indexOf('/node_modules/')
+    if (marker <= 0) {
+      continue
+    }
+    const ownerDir = candidate.slice(0, marker)
+    if (ownerDir.length === 0 || /^[a-z]:$/i.test(ownerDir)) {
+      continue
+    }
+    const coversCwd =
+      cleanCwd === ownerDir || cleanCwd.startsWith(`${ownerDir}/`)
+    if (coversCwd) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Resolves the spawnable package-manager binary on the current platform. */
+function spawnPackageManagerBin(
+  bin: PackageManager,
+  platform: NodeJS.Platform
+): string {
+  if (platform === 'win32' && bin !== 'bun') {
+    return `${bin}.cmd`
+  }
+  return bin
+}
 
 /** Converts platform path separators to `/` for uniform matching. */
 function toPosix(value: string): string {
@@ -205,29 +286,35 @@ export function detectInstallMethod(
   } = {}
 ): DetectedInstall {
   const execPath = options.execPath ?? process.execPath
-  const argv1 = options.argv1 ?? process.argv[1]
+  const argv1 = 'argv1' in options ? options.argv1 : process.argv[1]
   const env = options.env ?? process.env
   const realpathFn = options.realpathSync ?? fsRealpathSync
 
   const normExec = toPosix(execPath)
+  const realExec = toPosix(safeRealpath(execPath, realpathFn))
   const execBase = posixBasename(normExec)
     .toLowerCase()
     .replace(/\.exe$/, '')
   const normArgv1 = argv1 ? toPosix(argv1) : ''
+  const realScript = argv1 ? toPosix(safeRealpath(argv1, realpathFn)) : ''
   const isBunFs =
     normArgv1.startsWith('/$bunfs/') || /^[a-z]:\/~bun\//i.test(normArgv1)
+  const argv1PointsToScript =
+    normArgv1.length > 0 &&
+    normArgv1 !== normExec &&
+    realScript !== realExec &&
+    (SCRIPT_PATH_RE.test(normArgv1) || SCRIPT_PATH_RE.test(realScript))
   const isCompiled =
-    isBunFs || (execBase.length > 0 && !RUNTIME_NAMES.has(execBase))
+    isBunFs ||
+    (execBase.length > 0 && !isRuntimeBinary(execBase) && !argv1PointsToScript)
 
   if (isCompiled) {
-    const realExec = toPosix(safeRealpath(execPath, realpathFn))
     return {
       installMethod: isHomebrewPath(realExec, env) ? 'homebrew' : 'standalone',
       isCompiled: true,
     }
   }
 
-  const realScript = argv1 ? toPosix(safeRealpath(argv1, realpathFn)) : ''
   const paths = [normArgv1, realScript].filter(Boolean)
   const ephemeralPath = paths.some((candidate) =>
     /(^|\/)(_npx|dlx|dlx-[^/]+|bunx-[^/]+)(\/|$)/.test(candidate)
@@ -246,13 +333,7 @@ export function detectInstallMethod(
 
   const cwd = options.cwd ?? safeCwd()
   const normCwd = cwd ? toPosix(safeRealpath(cwd, realpathFn)) : ''
-  const isLocal =
-    normCwd.length > 0 &&
-    paths.some(
-      (candidate) =>
-        candidate.includes('/node_modules/') &&
-        candidate.startsWith(`${normCwd.replace(/\/+$/, '')}/`)
-    )
+  const isLocal = isLocalInstall(paths, normCwd, env)
 
   return {
     installMethod: 'npm',
@@ -1234,6 +1315,13 @@ export async function replaceStandaloneBinary(params: {
 }): Promise<void> {
   const { asset, targetPath, signal, onPhase } = params
   const fetchFn = params.fetch ?? globalThis.fetch
+  if (!isAllowedUpdateUrl(asset.url)) {
+    throw new CliError({
+      code: 'upgrade_failed',
+      message: `Release asset URL "${asset.url}" must use https: (http: is allowed only for loopback hosts).`,
+      retryable: false,
+    })
+  }
   if (!SHA256_RE.test(asset.sha256)) {
     throw new CliError({
       code: 'upgrade_failed',
@@ -1542,9 +1630,10 @@ export function upgradeHandler(
       }
 
       ctx.progress({ phase: 'upgrade', message: `Running ${pmCmd.display}` })
+      const spawnBin = spawnPackageManagerBin(pm, platform)
       let result: CommandResult
       try {
-        result = await exec(pmCmd.bin, pmCmd.args, { env, signal: ctx.signal })
+        result = await exec(spawnBin, pmCmd.args, { env, signal: ctx.signal })
       } catch (error) {
         if (ctx.signal.aborted) {
           throw ctx.signal.reason
@@ -1578,10 +1667,11 @@ export function upgradeHandler(
       }
 
       await touchCache(dir, targetVersion, now)
-      const newBinary = { command: cli.name, prefixArgs: [] }
-      const fallback = argv1
+      const pathBinary = { command: cli.name, prefixArgs: [] }
+      const newBinary = argv1
         ? { command: execPath, prefixArgs: [argv1] }
-        : undefined
+        : pathBinary
+      const fallback = argv1 ? pathBinary : undefined
       const next: Next[] = []
       let skills: UpgradedSkill[] | undefined
       if (cli.skills) {

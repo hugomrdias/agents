@@ -162,6 +162,25 @@ export function isNewerVersion(candidate: string, current: string): boolean {
   return compareSemver(candidate, current) === 1
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+
+/**
+ * Returns `true` when `raw` is an `https:` URL, or an `http:` URL targeting a
+ * loopback host (`localhost`, `127.0.0.1`, or `::1`).
+ */
+export function isAllowedUpdateUrl(raw: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return false
+  }
+  if (parsed.protocol === 'https:') {
+    return true
+  }
+  return parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname)
+}
+
 /** Validates the `update` option passed to `defineCli`. */
 export function validateUpdateOptions(update: UpdateOptions): void {
   if (
@@ -184,12 +203,12 @@ export function validateUpdateOptions(update: UpdateOptions): void {
       parsed = new URL(update.manifestUrl)
     } catch {
       throw new TypeError(
-        `update.manifestUrl "${update.manifestUrl}" must be a valid http: or https: URL`
+        `update.manifestUrl "${update.manifestUrl}" must be a valid https: URL`
       )
     }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    if (!isAllowedUpdateUrl(parsed.href)) {
       throw new TypeError(
-        `update.manifestUrl "${update.manifestUrl}" must use http: or https:`
+        `update.manifestUrl "${update.manifestUrl}" must use https: (http: is allowed only for loopback hosts)`
       )
     }
   }

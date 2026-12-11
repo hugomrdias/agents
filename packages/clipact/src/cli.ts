@@ -687,7 +687,8 @@ class Invocation {
       !cli.skills ||
       mode.format !== 'human' ||
       mode.agent ||
-      path[0] === 'skills'
+      path[0] === 'skills' ||
+      this.#isUpgradeCommand(path)
     ) {
       return
     }
@@ -724,6 +725,19 @@ class Invocation {
     })
   }
 
+  /** Returns `true` when the routed command is the framework's `upgrade` command. */
+  #isUpgradeCommand(path: string[]): boolean {
+    const first = path[0]
+    if (!first) {
+      return false
+    }
+    const upgradeName =
+      this.#state.cli.update && this.#state.cli.update.command !== false
+        ? (this.#state.cli.update.command ?? 'upgrade')
+        : undefined
+    return upgradeName !== undefined && first === upgradeName
+  }
+
   /** Returns `true` when the routed command skips update checks and notices. */
   #isUpdateExcluded(path: string[]): boolean {
     const first = path[0]
@@ -733,11 +747,7 @@ class Invocation {
     if (first === 'schema' || first === 'completion') {
       return true
     }
-    const upgradeName =
-      this.#state.cli.update && this.#state.cli.update.command !== false
-        ? (this.#state.cli.update.command ?? 'upgrade')
-        : undefined
-    return upgradeName !== undefined && first === upgradeName
+    return this.#isUpgradeCommand(path)
   }
 
   /**
