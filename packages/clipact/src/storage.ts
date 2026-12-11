@@ -117,7 +117,7 @@ export function resolveDir(
  */
 export async function ensureDir(dir: string): Promise<void> {
   // Loaded on use, so commands that never store anything never pay for node:fs.
-  const { mkdir } = process.getBuiltinModule('node:fs/promises')
+  const { mkdir } = await import('node:fs/promises')
   await mkdir(dir, { recursive: true, mode: 0o700 })
 }
 

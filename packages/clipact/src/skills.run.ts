@@ -125,8 +125,8 @@ function where(copy: Copy): Pick<Copy, 'name' | 'target' | 'path'> {
  * Returns the SHA-256 of a file's content. Loads `node:crypto` on first use,
  * so the stale-skill notice never pays for it.
  */
-function hash(content: Buffer): string {
-  const { createHash } = process.getBuiltinModule('node:crypto')
+async function hash(content: Buffer): Promise<string> {
+  const { createHash } = await import('node:crypto')
   return createHash('sha256').update(content).digest('hex')
 }
 
@@ -230,7 +230,7 @@ async function readBundles(source: string): Promise<Bundle[]> {
           ])
           return [
             path,
-            { content, mode: info.mode & 0o777, hash: hash(content) },
+            { content, mode: info.mode & 0o777, hash: await hash(content) },
           ]
         })
       )

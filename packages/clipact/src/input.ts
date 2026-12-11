@@ -373,7 +373,7 @@ async function mergeInputJson(
   let text: string
   try {
     // Loaded on use, so commands without --input never pay for node:fs.
-    const { readFile } = process.getBuiltinModule('node:fs/promises')
+    const { readFile } = await import('node:fs/promises')
     text =
       location === '-'
         ? await readStream(io.stdin, signal)
