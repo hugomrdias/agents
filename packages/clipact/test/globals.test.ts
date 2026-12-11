@@ -316,6 +316,7 @@ describe('globals help and discovery', () => {
       agent: 'ACME_AGENT',
       telemetry: 'ACME_TELEMETRY',
       config: 'ACME_CONFIG_DIR',
+      noUpdateNotifier: 'ACME_NO_UPDATE_NOTIFIER',
     })
     const block = data.globals as {
       env: Record<string, string>

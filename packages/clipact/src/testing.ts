@@ -95,6 +95,7 @@ export async function invoke(
       signal: options.signal,
       strict: options.strict ?? true,
       telemetry: (event) => telemetry.push(event),
+      updateCheck: false,
     }
   )
   return {
@@ -110,7 +111,7 @@ export async function invoke(
 
 /** Options for {@link exec}. */
 export interface ExecOptions {
-  /** Added to a minimal environment containing only `PATH` and `DO_NOT_TRACK=1`, such as globals and secrets. */
+  /** Added to a minimal environment containing only `PATH`, `DO_NOT_TRACK=1`, and `NO_UPDATE_NOTIFIER=1`, such as globals and secrets. */
   env?: Env
   stdin?: string
   /** Sends this signal once stderr contains `when`, or after `afterMs`. */
@@ -122,7 +123,8 @@ export interface ExecOptions {
 
 /**
  * Spawns a CLI entry file with Node, without a TTY, and captures its output.
- * `DO_NOT_TRACK=1` keeps tests from sending telemetry; override it in `env`.
+ * `DO_NOT_TRACK=1` and `NO_UPDATE_NOTIFIER=1` keep tests from sending
+ * telemetry or spawning update checks; override them in `env`.
  */
 export function exec(
   bin: string,
@@ -131,7 +133,12 @@ export function exec(
 ): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [bin, ...args], {
-      env: { PATH: process.env.PATH, DO_NOT_TRACK: '1', ...options.env },
+      env: {
+        PATH: process.env.PATH,
+        DO_NOT_TRACK: '1',
+        NO_UPDATE_NOTIFIER: '1',
+        ...options.env,
+      },
       stdio: ['pipe', 'pipe', 'pipe'],
       timeout: options.timeoutMs ?? 10_000,
     })

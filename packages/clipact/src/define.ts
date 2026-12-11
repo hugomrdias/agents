@@ -199,6 +199,14 @@ export interface Context<
    * @see https://github.com/hugomrdias/agents/blob/main/docs/agent-cli/framework-design.md#runtime-services
    */
   storage(): Promise<StorageStatus>
+  /**
+   * Resolves the running version, detected install method, and cached update
+   * status from `<dir>/update-check.json`, such as for a `doctor` command.
+   * Never uses the network and never throws.
+   *
+   * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#updates
+   */
+  update(): Promise<UpdateStatus>
   /** Creates the successful result; `data` defaults to `{}`. */
   ok(
     ...args: O extends Schema
@@ -251,6 +259,65 @@ export interface StorageStatus {
   source: 'env' | 'default'
   /** `<PREFIX>_CONFIG_DIR` for `env`, or `XDG_DATA_HOME` when it set the default on Linux and other systems. */
   variable?: string
+}
+
+/**
+ * How the running CLI was installed.
+ *
+ * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#updates
+ */
+export type InstallMethod = 'homebrew' | 'standalone' | 'ephemeral' | 'npm'
+
+/**
+ * Package manager managing an `npm` or `ephemeral` installation.
+ *
+ * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#updates
+ */
+export type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun'
+
+/**
+ * Current version, detected install method, and cached update status,
+ * as reported by `ctx.update()`.
+ *
+ * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#updates
+ */
+export interface UpdateStatus {
+  /** Version of the running CLI (`cli.version`). */
+  version: string
+  /** Detected installation method. */
+  installMethod: InstallMethod
+  /** Detected package manager when `installMethod` is `npm` or `ephemeral`. */
+  packageManager?: PackageManager
+  /** Whether the cached latest version is newer than `version`. */
+  updateAvailable: boolean
+  /** Latest version from `<dir>/update-check.json`, if known. */
+  latestVersion?: string
+  /** ISO 8601 timestamp of the last update check attempt, if known. */
+  lastAttemptedAt?: string
+  /** ISO 8601 timestamp of the last successful update check, if known. */
+  lastSuccessfulAt?: string
+  /** Whether update checks and notices are disabled by environment or mode. */
+  notifierDisabled: boolean
+  /** The environment variable that disabled the notifier, if any. */
+  disabledBy?: string
+}
+
+/**
+ * Update check, notice, and `upgrade` command settings for {@link defineCli}.
+ *
+ * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#updates
+ */
+export interface UpdateOptions {
+  /** npm package name, such as `acme` or `@scope/acme`. */
+  npm?: string
+  /** Homebrew formula name, such as `org/tap/acme`. */
+  homebrew?: string
+  /** URL of the release manifest JSON (`latest.json`). */
+  manifestUrl?: string
+  /** Milliseconds between background update checks; defaults to 24 hours. */
+  intervalMs?: number
+  /** Name of the built-in upgrade command; defaults to `'upgrade'`. Set to `false` to omit the command. */
+  command?: string | false
 }
 
 /**
@@ -375,6 +442,12 @@ export interface CliOptions {
    * @see https://github.com/hugomrdias/agents/blob/main/docs/agent-cli/framework-design.md#runtime-services
    */
   store?: AnyStore
+  /**
+   * Opt-in update notices, background checks, and built-in `upgrade` command.
+   *
+   * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#updates
+   */
+  update?: UpdateOptions
 }
 
 /**

@@ -125,8 +125,8 @@ function where(copy: Copy): Pick<Copy, 'name' | 'target' | 'path'> {
  * Returns the SHA-256 of a file's content. Loads `node:crypto` on first use,
  * so the stale-skill notice never pays for it.
  */
-function hash(content: Buffer): string {
-  const { createHash } = process.getBuiltinModule('node:crypto')
+async function hash(content: Buffer): Promise<string> {
+  const { createHash } = await import('node:crypto')
   return createHash('sha256').update(content).digest('hex')
 }
 
@@ -230,7 +230,7 @@ async function readBundles(source: string): Promise<Bundle[]> {
           ])
           return [
             path,
-            { content, mode: info.mode & 0o777, hash: hash(content) },
+            { content, mode: info.mode & 0o777, hash: await hash(content) },
           ]
         })
       )
@@ -669,34 +669,38 @@ export function status(
 }
 
 /**
- * Returns a notice for project skills installed by another CLI version, or
- * `undefined`. Reads only the manifests of installed directories named like
- * a bundled skill, so it stays cheap enough to run after every human-mode
- * command, and skips {@link isLinked} copies, which `install` never writes.
+ * Finds stale skill copies in one scope, reading only manifests of installed
+ * directories named like a bundled skill and skipping {@link isLinked} copies.
  */
-export async function staleNotice(
+async function staleInScope(
   cli: CliOptions,
-  source: string
-): Promise<string | undefined> {
+  source: string,
+  scope: Scope,
+  shippedRef: { promise?: Promise<Set<string>> }
+): Promise<{ base: string; stale: Map<string, string> } | undefined> {
   const installed = await Promise.all(
     TARGETS.map((target) =>
-      readdir(skillsRoot('project', target)).catch(unlessMissing([]))
+      readdir(skillsRoot(scope, target)).catch(unlessMissing([]))
     )
   )
-  // Most projects have none of this CLI's skills; skip reading the bundle then.
+  // Most directories have none of this CLI's skills; skip reading the bundle then.
   if (installed.every((entries) => entries.length === 0)) {
     return undefined
   }
-  const [shipped, base] = await Promise.all([
-    bundleNames(source).then((names) => new Set(names)),
-    realpath(scopeBase('project')),
-  ])
+  let base: string
+  try {
+    base = await realpath(scopeBase(scope))
+  } catch {
+    return undefined
+  }
+  shippedRef.promise ??= bundleNames(source).then((names) => new Set(names))
+  const shipped = await shippedRef.promise
   const found = await Promise.all(
     TARGETS.flatMap((target, index) =>
       (installed[index] ?? [])
         .filter((name) => shipped.has(name))
         .map(async (name): Promise<[string, string] | undefined> => {
-          const path = join(skillsRoot('project', target), name)
+          const path = join(skillsRoot(scope, target), name)
           const manifest = await readManifest(path, cli.name)
           if (
             !manifest ||
@@ -710,13 +714,52 @@ export async function staleNotice(
     )
   )
   const stale = new Map(found.filter((entry) => entry !== undefined))
-  if (stale.size === 0) {
-    return undefined
-  }
-  return [...stale]
-    .map(
-      ([name, version]) =>
+  return stale.size > 0 ? { base, stale } : undefined
+}
+
+/**
+ * Returns `true` when the current working directory has any stale managed
+ * project skill copies installed by another version of this CLI.
+ */
+export async function hasStaleProjectSkills(
+  cli: CliOptions,
+  source: string
+): Promise<boolean> {
+  const result = await staleInScope(cli, source, 'project', {})
+  return result !== undefined
+}
+
+/**
+ * Returns a notice for project or global skills installed by another CLI
+ * version, or `undefined`. Reads only the manifests of installed directories
+ * named like a bundled skill, so it stays cheap enough to run after every
+ * human-mode command, and skips {@link isLinked} copies, which `install` never
+ * writes.
+ */
+export async function staleNotice(
+  cli: CliOptions,
+  source: string
+): Promise<string | undefined> {
+  const shippedRef: { promise?: Promise<Set<string>> } = {}
+  const [project, global] = await Promise.all([
+    staleInScope(cli, source, 'project', shippedRef),
+    staleInScope(cli, source, 'global', shippedRef),
+  ])
+  const lines: string[] = []
+  if (project) {
+    for (const [name, version] of project.stale) {
+      lines.push(
         `${cli.name}: the installed "${name}" skill is from version ${version}; run "${cli.name} skills install" to update it.`
-    )
-    .join('\n')
+      )
+    }
+  }
+  // Avoid duplicate lines when cwd is the home directory.
+  if (global && global.base !== project?.base) {
+    for (const [name, version] of global.stale) {
+      lines.push(
+        `${cli.name}: the installed global "${name}" skill is from version ${version}; run "${cli.name} skills install --scope global" to update it.`
+      )
+    }
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined
 }

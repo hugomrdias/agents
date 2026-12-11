@@ -20,9 +20,11 @@ export {
   type Group,
   type Handler,
   type InputOf,
+  type InstallMethod,
   type MapError,
   type Mode,
   type Ok,
+  type PackageManager,
   type ParsedOf,
   type ProgressEvent,
   type PromptOptions,
@@ -33,6 +35,8 @@ export {
   type TelemetryOptions,
   type TelemetrySender,
   type TelemetryStatus,
+  type UpdateOptions,
+  type UpdateStatus,
 } from './define.ts'
 export {
   BUILTIN_ERROR_CODES,

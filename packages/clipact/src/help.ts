@@ -121,9 +121,8 @@ function environmentRows(cli: CliOptions): [string, string][] {
       ])
     }
   }
-  const { output, agent, telemetry, config } = frameworkVariables(
-    resolveEnvPrefix(cli)
-  )
+  const { output, agent, telemetry, config, noUpdateNotifier } =
+    frameworkVariables(resolveEnvPrefix(cli))
   rows.push([output, 'Default output format: json or human'])
   rows.push([agent, 'Force or disable agent mode: 1, 0, true, or false'])
   rows.push([
@@ -134,6 +133,12 @@ function environmentRows(cli: CliOptions): [string, string][] {
     rows.push([
       telemetry,
       'Turn usage telemetry on or off, or print events: 1, 0, true, false, or log',
+    ])
+  }
+  if (cli.update) {
+    rows.push([
+      noUpdateNotifier,
+      'Disable update checks and notices (or set NO_UPDATE_NOTIFIER=1)',
     ])
   }
   return rows
