@@ -22,6 +22,6 @@ description: Deploy static sites with the launchpad CLI, check deployments, and 
 
 - The token comes only from `LAUNCHPAD_TOKEN`. Never ask the user to paste it, and never pass it as a flag.
 - `confirmation_required` means a human must approve: relay the reason and rerun with `--yes` only after they agree. `--prod` deploys and `sites delete` always need it.
-- Relay every `next` step with `by: "user"` to the user and stop. Run `by: "agent"` steps yourself.
+- Relay every `next` step with `by: "user"` to the user and stop. Run `by: "agent"` steps yourself once any preceding `by: "user"` step is complete.
 - If a deploy is interrupted, run the `launchpad deploys resume <deployment>` command from `next` instead of deploying again.
 - Retry only when `error.retryable` is `true`, after `retryAfterSeconds` when present.

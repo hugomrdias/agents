@@ -184,11 +184,11 @@ Every invocation produces one result object with exactly one of `data` and `erro
 }
 ```
 
-| Key     | Meaning                                                                                                                                                           |
-| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `data`  | The value passed to `ctx.ok()`, on success only. It is an object, or an array when the `output` schema says so. It is `{}` when the handler passes nothing.       |
-| `error` | `{ code, message, retryable, retryAfterSeconds?, details? }`, on failure only. A failed command returns no `data`. Recovery context goes in `details` and `next`. |
-| `next`  | Optional follow-up steps. The agent can run a `by: "agent"` step itself. A `by: "user"` step needs a human, so the agent stops and relays it.                     |
+| Key     | Meaning                                                                                                                                                                             |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `data`  | The value passed to `ctx.ok()`, on success only. It is an object, or an array when the `output` schema says so. It is `{}` when the handler passes nothing.                         |
+| `error` | `{ code, message, retryable, retryAfterSeconds?, details? }`, on failure only. A failed command returns no `data`. Recovery context goes in `details` and `next`.                   |
+| `next`  | Optional ordered follow-up steps. The agent can run a `by: "agent"` step itself. A `by: "user"` step needs a human, so the agent stops and relays it before running any later step. |
 
 Each mode sends output to these streams:
 
@@ -434,7 +434,7 @@ clipact handles the store this way:
 When `confirm` returns a reason and the command line has neither `--yes` nor `--dry-run`, the result depends on who is running the command:
 
 - If a human is present, meaning the terminal is interactive and no agent is detected, clipact prints `<reason> Continue? [y/N]` on stderr. Any answer other than `y` or `yes`, including an empty line or EOF (Ctrl+D), returns `confirmation_required` with the message `Confirmation declined.`
-- Otherwise, the command fails without side effects. Its `next` step repeats the exact command line with `--yes`, shell-quoted and placed before any `--`:
+- Otherwise, the command fails without side effects. Its `next` steps ask the user to approve the reason, then give the agent the exact command line with `--yes`, shell-quoted and placed before any `--`:
 
 ```json
 {
@@ -447,8 +447,12 @@ When `confirm` returns a reason and the command line has neither `--yes` nor `--
   "next": [
     {
       "by": "user",
+      "description": "Approve: Spends mainnet funds for 2 copies."
+    },
+    {
+      "by": "agent",
       "command": "acme artifacts put a.txt --yes",
-      "description": "Approve this action, then run it with --yes"
+      "description": "Run after the user agrees"
     }
   ]
 }

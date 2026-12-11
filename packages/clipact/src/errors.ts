@@ -85,7 +85,7 @@ export const BUILTIN_ERRORS: Readonly<ErrorRegistry> = Object.freeze({
   },
   confirmation_required: {
     description:
-      'The command needs confirmation; a human approves it and runs it with --yes.',
+      'The command needs confirmation; ask a human to approve it, then rerun it with --yes.',
     details: confirmationReason,
   },
   interrupted: {

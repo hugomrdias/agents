@@ -860,8 +860,12 @@ class Invocation {
       next: [
         {
           by: 'user',
+          description: `Approve: ${reason}`,
+        },
+        {
+          by: 'agent',
           command: rerunWithYes(cli.name, args),
-          description: 'Approve this action, then run it with --yes',
+          description: 'Run after the user agrees',
         },
       ],
     })

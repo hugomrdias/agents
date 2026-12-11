@@ -111,8 +111,12 @@ Without `--json`, a terminal gets human output: a rewritten status line while up
   "next": [
     {
       "by": "user",
+      "description": "Approve: Replaces the live production site \"my-blog\"."
+    },
+    {
+      "by": "agent",
       "command": "launchpad deploys create my-blog ./dist --prod --yes",
-      "description": "Approve this action, then run it with --yes"
+      "description": "Run after the user agrees"
     }
   ]
 }

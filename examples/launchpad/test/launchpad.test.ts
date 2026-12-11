@@ -200,10 +200,18 @@ describe('sites', () => {
       env: { ...env, AI_AGENT: 'codex' },
     })
     assert.equal(code(gated.json), 'confirmation_required')
-    assert.equal(
-      (gated.json.next as { command: string }[])[0]?.command,
-      'launchpad sites delete gamma --yes'
-    )
+    assert.deepEqual(gated.json.next, [
+      {
+        by: 'user',
+        description:
+          'Approve: Deletes the site, its domains, and all deployments permanently.',
+      },
+      {
+        by: 'agent',
+        command: 'launchpad sites delete gamma --yes',
+        description: 'Run after the user agrees',
+      },
+    ])
     const preview = await run(['sites', 'delete', 'gamma', '--dry-run'])
     assert.equal(preview.data.deleted, false)
     const deleted = await run(['sites', 'delete', 'gamma', '--yes'])
