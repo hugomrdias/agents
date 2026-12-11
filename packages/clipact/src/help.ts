@@ -65,16 +65,34 @@ export function usage(cli: CliOptions, spec: CommandSpec): string {
   for (const field of spec.fields) {
     if (!(field.positional || field.secret) && field.required) {
       parts.push(`--${field.flag} ${valueLabel(field)}`)
+    } else if (field.secretFileFlag && field.required && !field.env) {
+      parts.push(`--${field.secretFileFlag} <file|->`)
     }
   }
   if (
     spec.fields.some(
-      (field) => !(field.positional || field.secret || field.required)
+      (field) =>
+        !(field.positional || field.secret || field.required) ||
+        (field.secretFileFlag !== undefined &&
+          (!field.required || field.env !== undefined))
     )
   ) {
     parts.push('[flags]')
   }
   return parts.join(' ')
+}
+
+/** Describes a secret file flag's constraints after its description. */
+function secretFileNotes(field: FieldSpec): string {
+  const notes = ['secret', 'file or stdin']
+  if (field.required) {
+    notes.push('required')
+  }
+  if (field.env) {
+    notes.push(`env: ${field.env}`)
+  }
+  const text = field.description ?? field.name
+  return `${text} (${notes.join('; ')})`
 }
 
 /** Describes a field's constraints after its description. */
@@ -204,25 +222,44 @@ export function commandHelp(
     field.name,
     fieldNotes(field),
   ])
-  const flags = spec.fields
-    .filter((field) => !(field.positional || field.secret))
-    .map((field): [string, string] => [
+  const flags: [string, string][] = []
+  for (const field of spec.fields) {
+    if (field.positional) {
+      continue
+    }
+    if (field.secret) {
+      if (field.secretFileFlag) {
+        flags.push([
+          `--${field.secretFileFlag} <file|->`,
+          secretFileNotes(field),
+        ])
+      }
+      continue
+    }
+    flags.push([
       field.kind === 'boolean'
         ? `--${field.flag}`
         : `--${field.flag} ${valueLabel(field)}`,
       fieldNotes(field),
     ])
+  }
   for (const flag of FRAMEWORK_FLAGS) {
     if (!flag.global && (flag.when?.(command) ?? true)) {
       flags.push(flagRow(flag))
     }
   }
   const environment = spec.fields
-    .filter((field) => field.secret)
-    .map((field): [string, string] => [
-      field.env as string,
-      `${field.description ?? field.name} (secret${field.required ? ', required' : ''})`,
-    ])
+    .filter((field) => field.secret && field.env)
+    .map((field): [string, string] => {
+      const base = `secret${field.required ? ', required' : ''}`
+      const alt = field.secretFileFlag
+        ? `; or --${field.secretFileFlag} <file|->`
+        : ''
+      return [
+        field.env as string,
+        `${field.description ?? field.name} (${base}${alt})`,
+      ]
+    })
 
   sections.push(`${cli.name} ${spec.path}: ${command.description}`)
   if (agent && examples) {

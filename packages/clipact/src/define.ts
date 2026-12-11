@@ -51,8 +51,16 @@ export interface CommandOptions<
   positionals?: FieldOf<I>[]
   /** Environment variables used as fallbacks for input fields. */
   env?: { [K in FieldOf<I>]?: string }
-  /** Fields read only from their environment variable and always redacted. */
+  /** Fields read only from their environment variable or secret file flag and always redacted. */
   secrets?: FieldOf<I>[]
+  /**
+   * Secret fields that may also be read from a file path or stdin (`-`) via a
+   * generated `--<field>-file <file|->` flag. Every entry must also be listed
+   * in `secrets`.
+   *
+   * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#secrets
+   */
+  secretFiles?: FieldOf<I>[]
   /** Schema of `data` in a successful result: an object or an array. */
   output?: O
   /** Codes from the CLI's error registry the command may return, besides the built-in codes. */
@@ -465,10 +473,19 @@ export function defineCommand<
       `Command "${options.name}" cannot be readOnly and require confirmation`
     )
   }
-  for (const secret of options.secrets ?? []) {
-    if (!options.env?.[secret]) {
+  const secrets = new Set(options.secrets ?? [])
+  const secretFiles = new Set(options.secretFiles ?? [])
+  for (const field of secretFiles) {
+    if (!secrets.has(field)) {
       throw new TypeError(
-        `Secret field "${secret}" of command "${options.name}" needs an env mapping`
+        `Secret file field "${field}" of command "${options.name}" must also be listed in secrets`
+      )
+    }
+  }
+  for (const secret of secrets) {
+    if (!options.env?.[secret] && !secretFiles.has(secret)) {
+      throw new TypeError(
+        `Secret field "${secret}" of command "${options.name}" needs an env mapping or secretFiles entry`
       )
     }
   }

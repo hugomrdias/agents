@@ -208,16 +208,30 @@ function flagCandidates(options: Option[], used: string[]): Candidate[] {
 
 /** Lists every flag a command accepts, framework flags last. */
 function commandOptions(spec: CommandSpec): Option[] {
-  const options: Option[] = spec.fields
-    .filter((field) => !field.secret)
-    .map((field) => ({
+  const options: Option[] = []
+  for (const field of spec.fields) {
+    if (field.secret) {
+      if (field.secretFileFlag) {
+        options.push({
+          flag: `--${field.secretFileFlag}`,
+          description: field.description,
+          takesValue: true,
+          values: FILES,
+          repeatable: false,
+          offered: true,
+        })
+      }
+      continue
+    }
+    options.push({
       flag: `--${field.flag}`,
       description: field.description,
       takesValue: field.kind !== 'boolean',
       values: fieldValues(field),
       repeatable: field.kind === 'array',
       offered: !field.positional,
-    }))
+    })
+  }
   return [...options, ...frameworkOptions(spec.command)]
 }
 

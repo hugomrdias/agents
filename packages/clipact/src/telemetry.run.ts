@@ -227,6 +227,9 @@ export function flagNames(
     options[field.flag] = {
       type: field.kind === 'boolean' ? 'boolean' : 'string',
     }
+    if (field.secretFileFlag) {
+      options[field.secretFileFlag] = { type: 'string' }
+    }
   }
   const { tokens } = parseArgs({
     args,

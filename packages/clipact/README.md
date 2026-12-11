@@ -265,11 +265,11 @@ clipact checks these positional rules when a command is first resolved:
 - Required positionals come before optional ones.
 - Booleans, objects, and secrets cannot be positional.
 
-Only one source can read stdin, so `--input -` together with a `-` argument is `invalid_input`.
+Only one source can read stdin, so combining `--input -`, a `-` argument, or `--<field>-file -` (including two secret file flags set to `-`) is `invalid_input`.
 
-Values from flags, positionals, and environment variables cannot contain control characters other than tab, line feed, and carriage return. An ANSI escape or a NUL in a command line usually means a garbled argument. `--input` JSON is exempt, because JSON can encode any text on purpose. When `--input` cannot be read or parsed, clipact reports only that problem, not every field the JSON would have provided. Reading `--input -` stops when the command is interrupted, so an open stdin never blocks a SIGTERM.
+Values from flags, positionals, secret files or stdin, and environment variables cannot contain control characters other than tab, line feed, and carriage return. An ANSI escape or a NUL in a command line usually means a garbled argument. `--input` JSON is exempt, because JSON can encode any text on purpose. When `--input` cannot be read or parsed, clipact reports only that problem, not every field the JSON would have provided. Reading `--input -` or `--<field>-file <file|->` stops when the command is interrupted, so an open stdin never blocks a SIGTERM.
 
-clipact reports all problems at once, with field names and the source of each value: `flag`, `positional`, `input`, or `env:NAME`. An unknown flag gets a suggestion, and clipact does not report the value after it a second time as an extra argument:
+clipact reports all problems at once, with field names and the source of each value: `flag`, `positional`, `input`, `stdin`, `file:<path>`, or `env:NAME`. An unknown flag gets a suggestion, and clipact does not report the value after it a second time as an extra argument:
 
 ```sh
 $ acme artifacts put --copies 9 --entri x
@@ -325,12 +325,33 @@ To reject unknown `--input` keys too, use `z.strictObject`.
 
 ### Secrets
 
-A field listed in `secrets` must have an `env` mapping and comes only from that variable, so its value never appears in process listings, shell history, or agent transcripts. clipact handles a secret field this way:
+A field listed in `secrets` never accepts a regular value flag or an `--input` JSON key, so its value stays out of process listings, shell history, agent transcripts, and `confirmation_required` replay commands. By default, a secret must have an `env` mapping and comes only from that variable.
 
-- As a flag or an `--input` key, it is `invalid_input`.
-- `--debug` shows `<redacted>` for its value.
-- Help lists it under **Environment**.
-- `schema` names it in `secrets` and leaves out its default and examples.
+For one-shot secret handoff commands (such as `auth login` or `grants import`), a command can opt a secret field into file or stdin transport by also listing it in `secretFiles`:
+
+```ts
+export const importGrant = defineCommand({
+  name: 'import',
+  description: 'Import a grant token',
+  input: z.strictObject({
+    grant: z.string().describe('Grant token'),
+  }),
+  env: { grant: 'ACME_GRANT' },
+  secrets: ['grant'],
+  secretFiles: ['grant'],
+  handler: () => import('./import.run.js'),
+})
+```
+
+clipact handles a secret field this way:
+
+- As a regular value flag (`--grant`) or an `--input` key, it is `invalid_input`.
+- When listed in `secretFiles`, clipact generates `--<field>-file <file|->` (for example, `--grant-file "$secret_file"` or `--grant-file -` for stdin). A secret listed in `secretFiles` does not need an `env` mapping unless the command also accepts an environment variable.
+- Reading a secret from a file or stdin trims a single trailing newline (`\r?\n`), rejects empty values, respects `ctx.signal`, and enforces the single-stdin rule against `--input -`, `-` positional arguments, and other `--<field>-file -` flags.
+- Passing a secret through more than one source (such as both `--grant-file` and a non-empty `ACME_GRANT`, or repeating `--grant-file`) is `invalid_input`.
+- `--debug` shows `<redacted>` for its value and reports the source as `env:NAME`, `file:<path>`, or `stdin`.
+- Help lists `env`-backed secrets under **Environment** and `secretFiles` flags under **Flags**.
+- `schema` names secret fields in `secrets`, maps file-enabled fields to their generated flags in `secretFiles`, and leaves out secret defaults and examples.
 
 ### Globals
 
@@ -572,14 +593,14 @@ clipact registers its signal listeners with `process.once`, so a second signal e
 
 ### Help and discovery
 
-| Command                              | Output                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `acme --version`                     | The version, on stdout                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `acme --help`, `acme <group> --help` | Every command below that point, with descriptions. Root help also has an **Environment** section: each [global](#globals), then `<PREFIX>_OUTPUT`, `<PREFIX>_AGENT`, `<PREFIX>_CONFIG_DIR`, `<PREFIX>_TELEMETRY` with [telemetry](#telemetry), and `<PREFIX>_NO_UPDATE_NOTIFIER` with [updates](#updates).                                                                                                                                        |
-| `acme <command> --help`              | Usage, arguments, flags with defaults and variables, secrets, examples, and side effects. With globals, a line points to root help for them.                                                                                                                                                                                                                                                                                                      |
-| `acme schema --list`                 | `data` is `{ name, version, commands: [{ command, description, readOnly, idempotent, confirm, dryRun }], env, globals, result }`. `env` is `{ output, agent, telemetry, config, noUpdateNotifier }`, the framework variable names. `globals` is `{ env, secrets, input }`, as in `schema <command>`, and only appears when the CLI has globals. `env` and `globals` appear only for the root. `result` is the JSON Schema of the result envelope. |
-| `acme schema <command>`              | `data` is `{ command, description, examples, positionals, env, secrets, readOnly, idempotent, confirm, dryRun, input, output, errors }`. `input` and `output` are JSON Schema 2020-12, and `output` describes `data`. `errors` maps each code to `{ description, details }`. `confirm` is `null`, `{ when: 'always', reason }`, or `{ when: 'conditional' }`.                                                                                     |
-| `acme completion <bash\|zsh\|fish>`  | A shell completion script, on stdout in every mode (see [Shell completions](#shell-completions))                                                                                                                                                                                                                                                                                                                                                  |
+| Command                              | Output                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `acme --version`                     | The version, on stdout                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `acme --help`, `acme <group> --help` | Every command below that point, with descriptions. Root help also has an **Environment** section: each [global](#globals), then `<PREFIX>_OUTPUT`, `<PREFIX>_AGENT`, `<PREFIX>_CONFIG_DIR`, `<PREFIX>_TELEMETRY` with [telemetry](#telemetry), and `<PREFIX>_NO_UPDATE_NOTIFIER` with [updates](#updates).                                                                                                                                                 |
+| `acme <command> --help`              | Usage, arguments, flags with defaults and variables, secrets, examples, and side effects. With globals, a line points to root help for them.                                                                                                                                                                                                                                                                                                               |
+| `acme schema --list`                 | `data` is `{ name, version, commands: [{ command, description, readOnly, idempotent, confirm, dryRun }], env, globals, result }`. `env` is `{ output, agent, telemetry, config, noUpdateNotifier }`, the framework variable names. `globals` is `{ env, secrets, input }`, as in `schema <command>`, and only appears when the CLI has globals. `env` and `globals` appear only for the root. `result` is the JSON Schema of the result envelope.          |
+| `acme schema <command>`              | `data` is `{ command, description, examples, positionals, env, secrets, secretFiles, readOnly, idempotent, confirm, dryRun, input, output, errors }`. `input` and `output` are JSON Schema 2020-12, and `output` describes `data`. `secretFiles` maps each file-enabled secret field to its `--<field>-file` flag. `errors` maps each code to `{ description, details }`. `confirm` is `null`, `{ when: 'always', reason }`, or `{ when: 'conditional' }`. |
+| `acme completion <bash\|zsh\|fish>`  | A shell completion script, on stdout in every mode (see [Shell completions](#shell-completions))                                                                                                                                                                                                                                                                                                                                                           |
 
 None of these commands loads handlers, reads credentials, or uses the network. In human mode, `schema` pretty-prints its `data`.
 
@@ -692,8 +713,8 @@ acme completion fish > ~/.config/fish/completions/acme.fish
 On each Tab, the script runs the hidden `acme __complete <words…>` command. That command answers from the definitions without loading handlers, so completions always match the installed version. `__complete` suggests these candidates:
 
 - Commands, groups, and the `schema` and `completion` built-ins. zsh and fish also show descriptions.
-- A command's flags, then the framework flags. It leaves out positional fields, secrets, and flags already given. Array flags can repeat.
-- Values for `--flag value` and `--flag=value`. These are the field's `enum` values, or file paths for string fields and `--input`. Numbers get no candidates.
+- A command's flags, including generated `--<field>-file` flags for `secretFiles`, then the framework flags. It leaves out positional fields, secret value flags, and flags already given. Array flags can repeat.
+- Values for `--flag value` and `--flag=value`. These are the field's `enum` values, or file paths for string fields, `--<field>-file`, and `--input`. Numbers get no candidates.
 - Positionals, the same way and in order, then flags once every positional is filled.
 
 Without a shell argument, `acme completion` prints the installation steps in human mode and returns `invalid_input` in machine mode. `__complete` prints one `value<TAB>description` line per candidate, or `:files` for file paths, and always exits `0`.
@@ -950,27 +971,28 @@ The returned `Cli` has these members:
 
 ### `defineCommand(options): Command`
 
-| Option        | Type                                        | Description                                                                                     |
-| ------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `name`        | `string`                                    | One word. The command's path is the group names plus this name.                                 |
-| `description` | `string`                                    | One line, used in help and `schema --list`.                                                     |
-| `examples`    | `string[]?`                                 | Runnable command lines, shown first in agent help.                                              |
-| `input`       | `Schema?`                                   | Object schema for all input. Without it, the command takes no input.                            |
-| `positionals` | `Field[]?`                                  | Input fields that may be positional, in order.                                                  |
-| `env`         | `{ [field]?: string }?`                     | Environment variables used as fallbacks.                                                        |
-| `secrets`     | `Field[]?`                                  | Fields read only from their `env` variable.                                                     |
-| `output`      | `Schema?`                                   | Schema of `data`, an object or an array. It types `ctx.ok()` and appears in `schema`.           |
-| `errors`      | `string[]?`                                 | Codes from the CLI's `errors` registry that the command can return, besides the built-in codes. |
-| `readOnly`    | `boolean?`                                  | Changes no state. Implies `idempotent`.                                                         |
-| `idempotent`  | `boolean?`                                  | Safe to repeat with the same input.                                                             |
-| `confirm`     | `string \| (input) => string \| undefined`? | Confirmation reason.                                                                            |
-| `dryRun`      | `boolean?`                                  | Supports `--dry-run`.                                                                           |
-| `human`       | `(data) => string`?                         | Human-mode formatter for success data.                                                          |
-| `handler`     | `() => Promise<unknown>`                    | Imports the module whose default export is a `defineHandler` result.                            |
+| Option        | Type                                        | Description                                                                                           |
+| ------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `name`        | `string`                                    | One word. The command's path is the group names plus this name.                                       |
+| `description` | `string`                                    | One line, used in help and `schema --list`.                                                           |
+| `examples`    | `string[]?`                                 | Runnable command lines, shown first in agent help.                                                    |
+| `input`       | `Schema?`                                   | Object schema for all input. Without it, the command takes no input.                                  |
+| `positionals` | `Field[]?`                                  | Input fields that may be positional, in order.                                                        |
+| `env`         | `{ [field]?: string }?`                     | Environment variables used as fallbacks.                                                              |
+| `secrets`     | `Field[]?`                                  | Fields read only from their `env` variable or `secretFiles` flag, and always redacted.                |
+| `secretFiles` | `Field[]?`                                  | Secret fields that also accept `--<field>-file <file\|->` (file path or stdin). Must be in `secrets`. |
+| `output`      | `Schema?`                                   | Schema of `data`, an object or an array. It types `ctx.ok()` and appears in `schema`.                 |
+| `errors`      | `string[]?`                                 | Codes from the CLI's `errors` registry that the command can return, besides the built-in codes.       |
+| `readOnly`    | `boolean?`                                  | Changes no state. Implies `idempotent`.                                                               |
+| `idempotent`  | `boolean?`                                  | Safe to repeat with the same input.                                                                   |
+| `confirm`     | `string \| (input) => string \| undefined`? | Confirmation reason.                                                                                  |
+| `dryRun`      | `boolean?`                                  | Supports `--dry-run`.                                                                                 |
+| `human`       | `(data) => string`?                         | Human-mode formatter for success data.                                                                |
+| `handler`     | `() => Promise<unknown>`                    | Imports the module whose default export is a `defineHandler` result.                                  |
 
 `Schema` is `StandardSchemaV1 & StandardJSONSchemaV1`. Any library that validates and exports JSON Schema through [Standard JSON Schema](https://standardschema.dev/json-schema) works, such as zod 4 (`import * as z from 'zod'`). TypeScript checks field names, `env` keys, and `secrets` against the input schema.
 
-`defineCommand` throws a `TypeError` for `readOnly` with `confirm` and for a secret without an `env` mapping. clipact runs field-level checks when the command is first resolved, and `assertDefinitions` runs them in tests.
+`defineCommand` throws a `TypeError` for `readOnly` with `confirm`, for a `secretFiles` entry not listed in `secrets`, and for a secret with neither an `env` mapping nor a `secretFiles` entry. clipact runs field-level checks (including `--<field>-file` flag clashes) when the command is first resolved, and `assertDefinitions` runs them in tests.
 
 ### `defineGroup({ name, description, commands }): Group`
 
