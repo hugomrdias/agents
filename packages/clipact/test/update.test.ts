@@ -42,6 +42,7 @@ import {
   schemas,
 } from '../src/testing.ts'
 import {
+  buildExecSpawn,
   checkUpdateSuppression,
   detectInstallMethod,
   formatUpdateNotice,
@@ -1897,6 +1898,22 @@ describe('skill refresh on upgrade', () => {
     assert.equal(needsWindowsBatchShell('pnpm.cmd', 'win32'), true)
     assert.equal(needsWindowsBatchShell('bun', 'win32'), false)
     assert.equal(needsWindowsBatchShell('npm.cmd', 'linux'), false)
+    assert.deepEqual(
+      buildExecSpawn('npm.cmd', ['install', '--global', 'acme@2.0.0'], 'win32'),
+      {
+        command: 'npm.cmd install --global acme@2.0.0',
+        args: [],
+        shell: true,
+      }
+    )
+    assert.deepEqual(
+      buildExecSpawn('npm', ['install', '--global', 'acme@2.0.0'], 'linux'),
+      {
+        command: 'npm',
+        args: ['install', '--global', 'acme@2.0.0'],
+        shell: false,
+      }
+    )
     assert.throws(
       () => makeCli({ npm: 'acme & calc' }),
       /must be a valid npm package name/

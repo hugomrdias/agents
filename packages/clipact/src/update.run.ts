@@ -969,6 +969,26 @@ export async function finishUpdateCheck(params: {
   }
 }
 
+/**
+ * Builds the `spawn` invocation for `defaultExecCommand`. When `command` is a
+ * Windows `.cmd` or `.bat` wrapper, joins arguments into the command string
+ * with an empty `args` array and `shell: true` so Node 24+ neither fails with
+ * `EINVAL` nor emits `DEP0190`.
+ */
+export function buildExecSpawn(
+  command: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform
+): { command: string; args: string[]; shell: boolean } {
+  if (!needsWindowsBatchShell(command, platform)) {
+    return { command, args, shell: false }
+  }
+  const quoted = [command, ...args].map((part) =>
+    /\s/.test(part) ? `"${part.replaceAll('"', '\\"')}"` : part
+  )
+  return { command: quoted.join(' '), args: [], shell: true }
+}
+
 /** Runs an external command and captures stdout/stderr without polluting the CLI's stdout. */
 function defaultExecCommand(
   command: string,
@@ -976,12 +996,13 @@ function defaultExecCommand(
   options: { env: Env; signal?: AbortSignal }
 ): Promise<CommandResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    const spec = buildExecSpawn(command, args)
+    const child = spawn(spec.command, spec.args, {
       env: options.env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       signal: options.signal,
-      ...(needsWindowsBatchShell(command) ? { shell: true } : {}),
+      ...(spec.shell ? { shell: true } : {}),
     })
     let stdout = ''
     let stderr = ''
