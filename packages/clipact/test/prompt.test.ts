@@ -159,10 +159,13 @@ describe('ctx.prompt', () => {
     })
     assert.equal(result.exitCode, 0)
     assert.deepEqual(result.outcome.result, { data: { answer: 'ok' } })
-    // Status line was cleared (\r\x1b[2K) before the prompt appeared.
-    const promptIndex = result.stderr.indexOf('Token: ')
-    assert.ok(promptIndex > 0)
-    assert.ok(result.stderr.slice(0, promptIndex).endsWith('\r\x1b[2K'))
+    // Status line was cleared (\r\x1b[2K) before the prompt appeared; on
+    // non-dumb terminals readline may also emit cursor and clear CSI escapes.
+    assert.match(
+      result.stderr,
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: matches terminal clear and cursor escapes
+      /\r\x1b\[2K(?:\x1b\[[0-9;]*[A-Za-z])*Token: /
+    )
   })
 
   test('Ctrl+C on a TTY aborts with SIGINT, restores raw mode, and skips telemetry', async () => {
@@ -195,7 +198,11 @@ describe('ctx.prompt', () => {
       })
       assert.deepEqual(rawModes, [true, false])
       assert.equal(telemetry.length, 0)
-      assert.match(stderrText, /Token: \n.*Interrupted by SIGINT\./)
+      assert.match(
+        stderrText,
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: matches optional readline cursor escape
+        /Token: (?:\x1b\[[0-9;]*[A-Za-z])*\n.*Interrupted by SIGINT\./
+      )
     }
   })
 
