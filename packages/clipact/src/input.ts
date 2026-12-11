@@ -22,21 +22,6 @@ interface Collected {
   issues: InputIssue[]
 }
 
-/** Command-line parse results used by the async input-resolution stages. */
-interface ParsedArgs {
-  framework: FrameworkValues
-  /** Secret fields given via `--<field>-file <file|->`, mapped to their location. */
-  secretFiles: Map<string, string>
-  /** Secret fields whose `--<field>-file` flag appeared on argv, including invalid uses. */
-  secretFileAttempted: Set<string>
-  /** Secret fields skipped from reading due to a duplicate flag or stdin conflict. */
-  skipSecretFiles: Set<string>
-  /** Fields whose missing-required issue should be suppressed after a stdin conflict. */
-  suppressedMissing: Set<string>
-  /** Whether `--input -` was skipped because another source also claimed stdin. */
-  skipInput: boolean
-}
-
 /** Validated input and where each value came from. */
 export interface ResolvedInput {
   value: Record<string, unknown>
@@ -59,10 +44,21 @@ export async function resolveInput(
 ): Promise<ResolvedInput> {
   const collected: Collected = { values: {}, sources: {}, issues: [] }
   const { values, sources, issues } = collected
-  const parsed = parseCommandArgs(spec, args, collected)
-  const { framework } = parsed
+  const { framework, secretFiles, hasPositionalStdin } = parseCommandArgs(
+    spec,
+    args,
+    collected
+  )
 
-  if (parsed.skipInput) {
+  if (
+    checkStdinConflicts(
+      spec,
+      framework,
+      hasPositionalStdin,
+      secretFiles,
+      issues
+    )
+  ) {
     // `--input -` conflicted on stdin, so every field it would supply would look missing.
     throw invalidInput(issues)
   }
@@ -79,14 +75,16 @@ export async function resolveInput(
       throw invalidInput(issues)
     }
   }
-  await applySecretFiles(spec, parsed, io, signal, collected)
-  applyEnv(spec.fields, io.env, collected, parsed.secretFileAttempted)
+  await applySecretFiles(spec, secretFiles, io, signal, collected)
+  applyEnv(
+    spec.fields,
+    io.env,
+    collected,
+    new Set(issues.map((issue) => issue.path))
+  )
   rejectControlCharacters(collected)
 
-  const flagged = new Set([
-    ...issues.map((issue) => issue.path),
-    ...parsed.suppressedMissing,
-  ])
+  const flagged = new Set(issues.map((issue) => issue.path))
   const result = await spec.input['~standard'].validate(values)
   if (result.issues) {
     for (const issue of result.issues) {
@@ -220,7 +218,11 @@ function parseCommandArgs(
   spec: CommandSpec,
   args: string[],
   collected: Collected
-): ParsedArgs {
+): {
+  framework: FrameworkValues
+  secretFiles: Map<string, string>
+  hasPositionalStdin: boolean
+} {
   const { values, sources, issues } = collected
   const framework: FrameworkValues = {
     input: undefined,
@@ -228,10 +230,7 @@ function parseCommandArgs(
     dryRun: false,
   }
   const secretFiles = new Map<string, string>()
-  const secretFileAttempted = new Set<string>()
-  const skipSecretFiles = new Set<string>()
-  const suppressedMissing = new Set<string>()
-  let skipInput = false
+  const seenSecretFiles = new Set<string>()
   const frameworkFlags = new Map(
     FRAMEWORK_FLAGS.filter((flag) => flag.when?.(spec.command) ?? true).map(
       (flag) => [flag.name, flag]
@@ -298,28 +297,23 @@ function parseCommandArgs(
 
     const secretFileField = spec.bySecretFileFlag.get(token.name)
     if (secretFileField) {
-      secretFileAttempted.add(secretFileField.name)
+      const { name, secretFileFlag } = secretFileField
       if (negated) {
         flagIssue(
-          secretFileField.name,
-          `--no-${secretFileField.secretFileFlag} is only valid for boolean flags`
+          name,
+          `--no-${secretFileFlag} is only valid for boolean flags`
         )
-        skipSecretFiles.add(secretFileField.name)
-      } else if (token.value === undefined || token.value === '') {
-        flagIssue(
-          secretFileField.name,
-          `--${secretFileField.secretFileFlag} requires a value`
-        )
-        skipSecretFiles.add(secretFileField.name)
-      } else if (secretFiles.has(secretFileField.name)) {
-        flagIssue(
-          secretFileField.name,
-          `--${secretFileField.secretFileFlag} was given more than once`
-        )
-        skipSecretFiles.add(secretFileField.name)
+        secretFiles.delete(name)
+      } else if (!token.value) {
+        flagIssue(name, `--${secretFileFlag} requires a value`)
+        secretFiles.delete(name)
+      } else if (seenSecretFiles.has(name)) {
+        flagIssue(name, `--${secretFileFlag} was given more than once`)
+        secretFiles.delete(name)
       } else {
-        secretFiles.set(secretFileField.name, token.value)
+        secretFiles.set(name, token.value)
       }
+      seenSecretFiles.add(name)
       continue
     }
 
@@ -375,57 +369,68 @@ function parseCommandArgs(
   }
 
   assignPositionals(spec, positionals, collected)
-
-  const stdinSecrets = [...secretFiles.entries()]
-    .filter(
-      ([name, location]) => location === '-' && !skipSecretFiles.has(name)
-    )
-    .map(([name]) => spec.byName.get(name) as FieldSpec)
-  const hasPositionalStdin = positionals.includes('-')
-  const hasInputStdin = framework.input === '-'
-  const stdinCount =
-    (hasInputStdin ? 1 : 0) + (hasPositionalStdin ? 1 : 0) + stdinSecrets.length
-  if (stdinCount > 1) {
-    if (hasInputStdin) {
-      skipInput = true
-      if (hasPositionalStdin) {
-        flagIssue(
-          '--input',
-          'Only one source can read stdin; "-" is also used as an argument'
-        )
-      }
-    }
-    for (const [index, field] of stdinSecrets.entries()) {
-      skipSecretFiles.add(field.name)
-      if (hasInputStdin) {
-        flagIssue(
-          field.name,
-          'Only one source can read stdin; "-" is also used by --input'
-        )
-      } else if (hasPositionalStdin) {
-        flagIssue(
-          field.name,
-          'Only one source can read stdin; "-" is also used as an argument'
-        )
-      } else if (index > 0) {
-        const first = stdinSecrets[0] as FieldSpec
-        flagIssue(
-          field.name,
-          `Only one source can read stdin; "-" is also used by --${first.secretFileFlag}`
-        )
-      } else {
-        suppressedMissing.add(field.name)
-      }
-    }
-  }
   return {
     framework,
     secretFiles,
-    secretFileAttempted,
-    skipSecretFiles,
-    suppressedMissing,
-    skipInput,
+    hasPositionalStdin: positionals.includes('-'),
   }
+}
+
+/**
+ * Enforces the single-stdin rule across `--input -`, `-` positionals, and
+ * `--<field>-file -`. Removes conflicted secrets from `secretFiles` and returns
+ * `true` when `--input -` itself conflicted and must not be read.
+ */
+function checkStdinConflicts(
+  spec: CommandSpec,
+  framework: FrameworkValues,
+  hasPositionalStdin: boolean,
+  secretFiles: Map<string, string>,
+  issues: InputIssue[]
+): boolean {
+  const sources: { path: string; label: string; secret?: string }[] = []
+  if (framework.input === '-') {
+    sources.push({ path: '--input', label: 'by --input' })
+  }
+  if (hasPositionalStdin) {
+    sources.push({ path: '-', label: 'as an argument' })
+  }
+  for (const [name, location] of secretFiles) {
+    if (location === '-') {
+      const field = spec.byName.get(name) as FieldSpec
+      sources.push({
+        path: name,
+        label: `by --${field.secretFileFlag}`,
+        secret: name,
+      })
+    }
+  }
+  if (sources.length <= 1) {
+    return false
+  }
+  if (framework.input === '-' && hasPositionalStdin) {
+    issues.push({
+      path: '--input',
+      source: 'flag',
+      message:
+        'Only one source can read stdin; "-" is also used as an argument',
+    })
+  }
+  for (const entry of sources) {
+    if (!entry.secret) {
+      continue
+    }
+    secretFiles.delete(entry.secret)
+    const other = sources.find((candidate) => candidate !== entry)
+    if (other) {
+      issues.push({
+        path: entry.path,
+        source: 'flag',
+        message: `Only one source can read stdin; "-" is also used ${other.label}`,
+      })
+    }
+  }
+  return framework.input === '-'
 }
 
 /** Assigns positional arguments to the command's positional fields in order. */
@@ -473,23 +478,8 @@ async function mergeInputJson(
   signal: AbortSignal,
   { values, sources, issues }: Collected
 ): Promise<boolean> {
-  let text: string
-  try {
-    // Loaded on use, so commands without --input never pay for node:fs.
-    const { readFile } = await import('node:fs/promises')
-    text =
-      location === '-'
-        ? await readStream(io.stdin, signal)
-        : await readFile(location, { encoding: 'utf8', signal })
-  } catch (error) {
-    if (signal.aborted) {
-      throw signal.reason
-    }
-    issues.push({
-      path: '--input',
-      source: 'flag',
-      message: `Cannot read ${location === '-' ? 'stdin' : location}: ${(error as Error).message}`,
-    })
+  const text = await readLocation('--input', location, io, signal, issues)
+  if (text === undefined) {
     return false
   }
   let json: unknown
@@ -532,24 +522,19 @@ async function mergeInputJson(
 /**
  * Reads secret values supplied through `--<field>-file <file|->` flags,
  * respecting `signal`, trimming one trailing newline (`\r?\n`), and rejecting
- * secrets also provided via their environment variable.
+ * secrets also provided via their environment variable or from a TTY.
  */
 async function applySecretFiles(
   spec: CommandSpec,
-  parsed: ParsedArgs,
+  secretFiles: Map<string, string>,
   io: Io,
   signal: AbortSignal,
   collected: Collected
 ): Promise<void> {
   const { issues } = collected
-  let readFile: typeof import('node:fs/promises').readFile | undefined
-  for (const [name, location] of parsed.secretFiles) {
-    if (parsed.skipSecretFiles.has(name)) {
-      continue
-    }
+  for (const [name, location] of secretFiles) {
     const field = spec.byName.get(name) as FieldSpec
-    const envRaw = field.env ? io.env[field.env] : undefined
-    if (envRaw !== undefined && envRaw !== '') {
+    if (field.env && io.env[field.env]) {
       issues.push({
         path: field.name,
         source: 'flag',
@@ -565,24 +550,8 @@ async function applySecretFiles(
       })
       continue
     }
-    let raw: string
-    try {
-      if (location === '-') {
-        raw = await readStream(io.stdin, signal)
-      } else {
-        // Loaded on use, so commands without secret files never pay for node:fs.
-        readFile ??= (await import('node:fs/promises')).readFile
-        raw = await readFile(location, { encoding: 'utf8', signal })
-      }
-    } catch (error) {
-      if (signal.aborted) {
-        throw signal.reason
-      }
-      issues.push({
-        path: field.name,
-        source: 'flag',
-        message: `Cannot read ${location === '-' ? 'stdin' : location}: ${(error as Error).message}`,
-      })
+    const raw = await readLocation(field.name, location, io, signal, issues)
+    if (raw === undefined) {
       continue
     }
     const trimmed = raw.replace(/\r?\n$/, '')
@@ -596,6 +565,37 @@ async function applySecretFiles(
       continue
     }
     assignTextValue(field, trimmed, source, collected)
+  }
+}
+
+/**
+ * Reads UTF-8 text from stdin (`-`) or a file path, respecting `signal`.
+ * On I/O failure, records an issue on `path` and returns `undefined`.
+ */
+async function readLocation(
+  path: string,
+  location: string,
+  io: Io,
+  signal: AbortSignal,
+  issues: InputIssue[]
+): Promise<string | undefined> {
+  try {
+    if (location === '-') {
+      return await readStream(io.stdin, signal)
+    }
+    // Loaded on use, so commands without --input or secret files never pay for node:fs.
+    const { readFile } = await import('node:fs/promises')
+    return await readFile(location, { encoding: 'utf8', signal })
+  } catch (error) {
+    if (signal.aborted) {
+      throw signal.reason
+    }
+    issues.push({
+      path,
+      source: 'flag',
+      message: `Cannot read ${location === '-' ? 'stdin' : location}: ${(error as Error).message}`,
+    })
+    return undefined
   }
 }
 
@@ -759,25 +759,21 @@ function rejectedEnum(
 
 /** Describes the only transports accepted for a secret field. */
 function secretTransportMessage(field: FieldSpec): string {
-  if (field.env && field.secretFileFlag) {
-    return `Secret values are read only from ${field.env} or --${field.secretFileFlag} <file|->`
-  }
-  if (field.secretFileFlag) {
-    return `Secret values are read only from --${field.secretFileFlag} <file|->`
-  }
-  return `Secret values are read only from ${field.env}`
+  const transports = [
+    field.env,
+    field.secretFileFlag && `--${field.secretFileFlag} <file|->`,
+  ].filter(Boolean)
+  return `Secret values are read only from ${transports.join(' or ')}`
 }
 
 /** Explains how to supply a missing required field. */
 function missingMessage(field: FieldSpec): string {
   if (field.secret) {
-    if (field.secretFileFlag && field.env) {
-      return `Required; pass --${field.secretFileFlag} <file|-> or set ${field.env}`
-    }
-    if (field.secretFileFlag) {
-      return `Required; pass --${field.secretFileFlag} <file|->`
-    }
-    return `Required; set ${field.env}`
+    const how = [
+      field.secretFileFlag && `pass --${field.secretFileFlag} <file|->`,
+      field.env && `set ${field.env}`,
+    ].filter(Boolean)
+    return `Required; ${how.join(' or ')}`
   }
   const how = field.positional
     ? `pass <${field.name}> or --${field.flag}`

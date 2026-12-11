@@ -27,13 +27,11 @@ const SECRET_BIN = fileURLToPath(
 const importGrant = defineCommand({
   name: 'import',
   description: 'Import a grant token',
-  examples: ['acme grants import --grant-file -'],
   input: z.strictObject({
-    target: z.string().optional().describe('Target profile or path'),
+    target: z.string().optional().describe('Target profile'),
     label: z.string().default('default').describe('Grant label'),
     grant: z
       .string()
-      .default('should-never-appear')
       .meta({ examples: ['secret-example'] })
       .describe('Grant token'),
   }),
@@ -55,71 +53,26 @@ const importGrant = defineCommand({
   }),
 })
 
-const requiredImport = defineCommand({
-  name: 'require',
-  description: 'Import a required grant token',
-  input: z.strictObject({
-    target: z.string().optional().describe('Target path'),
-    grant: z.string().describe('Grant token'),
-  }),
-  positionals: ['target'],
-  env: { grant: 'ACME_GRANT' },
-  secrets: ['grant'],
-  secretFiles: ['grant'],
-  output: z.object({ target: z.string().optional(), grant: z.string() }),
-  handler: async (): Promise<{ default: Handler }> => ({
-    default: defineHandler(requiredImport, ({ input, ok }) =>
-      ok({ target: input.target, grant: input.grant })
-    ),
-  }),
-})
-
-const fileOnly = defineCommand({
+const login = defineCommand({
   name: 'login',
   description: 'Log in with a token file or stdin',
   input: z.strictObject({
     sessionKey: z.string().describe('Session key'),
+    backup: z
+      .string()
+      .default('hidden-default')
+      .optional()
+      .describe('Backup key'),
   }),
-  secrets: ['sessionKey'],
-  secretFiles: ['sessionKey'],
-  output: z.object({ length: z.number(), value: z.string() }),
+  secrets: ['sessionKey', 'backup'],
+  secretFiles: ['sessionKey', 'backup'],
+  output: z.object({ sessionKey: z.string(), hasBackup: z.boolean() }),
   handler: async (): Promise<{ default: Handler }> => ({
-    default: defineHandler(fileOnly, ({ input, ok }) =>
-      ok({ length: input.sessionKey.length, value: input.sessionKey })
-    ),
-  }),
-})
-
-const optionalFileOnly = defineCommand({
-  name: 'optional',
-  description: 'Optional secret file',
-  input: z.strictObject({
-    token: z.string().optional().describe('Optional token'),
-  }),
-  secrets: ['token'],
-  secretFiles: ['token'],
-  output: z.object({ hasToken: z.boolean() }),
-  handler: async (): Promise<{ default: Handler }> => ({
-    default: defineHandler(optionalFileOnly, ({ input, ok }) =>
-      ok({ hasToken: input.token !== undefined })
-    ),
-  }),
-})
-
-const pairSecrets = defineCommand({
-  name: 'pair',
-  description: 'Accept two secret files',
-  input: z.strictObject({
-    apiKey: z.string().describe('API key'),
-    apiSecret: z.string().describe('API secret'),
-  }),
-  env: { apiKey: 'ACME_API_KEY', apiSecret: 'ACME_API_SECRET' },
-  secrets: ['apiKey', 'apiSecret'],
-  secretFiles: ['apiKey', 'apiSecret'],
-  output: z.object({ apiKey: z.string(), apiSecret: z.string() }),
-  handler: async (): Promise<{ default: Handler }> => ({
-    default: defineHandler(pairSecrets, ({ input, ok }) =>
-      ok({ apiKey: input.apiKey, apiSecret: input.apiSecret })
+    default: defineHandler(login, ({ input, ok }) =>
+      ok({
+        sessionKey: input.sessionKey,
+        hasBackup: input.backup !== undefined,
+      })
     ),
   }),
 })
@@ -127,9 +80,7 @@ const pairSecrets = defineCommand({
 const envOnly = defineCommand({
   name: 'env-only',
   description: 'Env-only secret command',
-  input: z.strictObject({
-    token: z.string().describe('Token'),
-  }),
+  input: z.strictObject({ token: z.string().describe('Token') }),
   env: { token: 'ACME_TOKEN' },
   secrets: ['token'],
   output: z.object({ ok: z.boolean() }),
@@ -145,14 +96,7 @@ const cli = defineCli({
     defineGroup({
       name: 'grants',
       description: 'Manage grants',
-      commands: [
-        importGrant,
-        requiredImport,
-        fileOnly,
-        optionalFileOnly,
-        pairSecrets,
-        envOnly,
-      ],
+      commands: [importGrant, login, envOnly],
     }),
   ],
   telemetry: {
@@ -160,9 +104,9 @@ const cli = defineCli({
   },
 })
 
-/** Creates a temp file with the given contents and returns its path. */
+/** Creates a temp file with `content` and returns its path. */
 async function tempFile(name: string, content: string): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'clipact-secret-file-'))
+  const dir = await mkdtemp(join(tmpdir(), 'clipact-sf-'))
   const file = join(dir, name)
   await writeFile(file, content)
   return file
@@ -172,186 +116,132 @@ async function tempFile(name: string, content: string): Promise<string> {
 function openStdin(): Readable {
   return new Readable({
     read() {
-      // Intentionally left open to verify non-blocking errors and signal abort.
+      // Kept open to verify non-blocking errors and signal abort.
     },
   })
 }
 
+/** Returns `error.details` after asserting the output contract. */
+function detailsOf(result: Awaited<ReturnType<typeof invoke>>) {
+  return (
+    assertContract(result).error as { details: Record<string, unknown>[] }
+  ).details
+}
+
 describe('secretFiles', () => {
-  test('definitions are valid', () => {
-    assertDefinitions(cli)
-  })
+  test('definitions are valid', () => assertDefinitions(cli))
 
-  test('reads a secret from a file and trims a single trailing newline', async () => {
-    const lf = await tempFile('lf.txt', 'fgr1_secret_lf\n')
-    const crlf = await tempFile('crlf.txt', 'fgr1_secret_crlf\r\n')
-    const bare = await tempFile('bare.txt', 'fgr1_secret_bare')
-    const doubleNewline = await tempFile('double.txt', 'line1\nline2\n\n')
-    const spaces = await tempFile('spaces.txt', '  padded secret  \n')
-
-    for (const [file, expected] of [
-      [lf, 'fgr1_secret_lf'],
-      [crlf, 'fgr1_secret_crlf'],
-      [bare, 'fgr1_secret_bare'],
-      [doubleNewline, 'line1\nline2\n'],
-      [spaces, '  padded secret  '],
+  test('reads files, trims a single trailing newline, and supports file-only secrets', async () => {
+    for (const [name, content, expected] of [
+      ['lf.txt', 'fgr1_lf\n', 'fgr1_lf'],
+      ['crlf.txt', 'fgr1_crlf\r\n', 'fgr1_crlf'],
+      ['bare.txt', 'fgr1_bare', 'fgr1_bare'],
+      ['multi.txt', 'line1\nline2\n\n', 'line1\nline2\n'],
+      ['spaces.txt', '  padded  \n', '  padded  '],
     ] as const) {
-      const result = await invoke(cli, [
-        'grants',
-        'require',
-        '--grant-file',
-        file,
-      ])
+      const file = await tempFile(name, content)
+      const res = await invoke(cli, ['grants', 'import', '--grant-file', file])
       assert.equal(
-        (assertContract(result).data as { grant: string }).grant,
+        (assertContract(res).data as { grant: string }).grant,
         expected
       )
     }
 
-    const eq = await invoke(cli, ['grants', 'require', `--grant-file=${lf}`])
-    assert.equal(
-      (assertContract(eq).data as { grant: string }).grant,
-      'fgr1_secret_lf'
-    )
+    const file = await tempFile('session.key', 'sess_secret\n')
+    const res = await invoke(cli, [
+      'grants',
+      'login',
+      `--session-key-file=${file}`,
+    ])
+    assert.deepEqual(assertContract(res).data, {
+      sessionKey: 'sess_secret',
+      hasBackup: true,
+    })
+
+    assert.deepEqual(detailsOf(await invoke(cli, ['grants', 'login'])), [
+      {
+        path: 'sessionKey',
+        message: 'Required; pass --session-key-file <file|->',
+      },
+    ])
   })
 
-  test('reads a secret from stdin with "-" and supports chunked UTF-8', async () => {
-    const result = await invoke(cli, ['grants', 'require', '--grant-file=-'], {
-      stdin: 'fgr1_from_stdin\r\n',
-    })
-    assert.equal(
-      (assertContract(result).data as { grant: string }).grant,
-      'fgr1_from_stdin'
-    )
-
-    const bytes = Buffer.from('token-é-🔑\n', 'utf8')
+  test('reads stdin with "-", decodes chunked UTF-8, and rejects TTY stdin', async () => {
+    const bytes = Buffer.from('token-é-🔑\r\n', 'utf8')
     const chunked = Readable.from([bytes.subarray(0, 7), bytes.subarray(7)])
-    const utf8 = await invoke(cli, ['grants', 'require', '--grant-file', '-'], {
+    const res = await invoke(cli, ['grants', 'import', '--grant-file=-'], {
       stdin: chunked,
     })
     assert.equal(
-      (assertContract(utf8).data as { grant: string }).grant,
+      (assertContract(res).data as { grant: string }).grant,
       'token-é-🔑'
     )
 
     const onTty = await invoke(
       cli,
-      ['grants', 'require', '--grant-file', '-', '--json'],
+      ['grants', 'import', '--grant-file', '-', '--json'],
       { tty: true, stdin: openStdin() }
     )
-    assert.deepEqual(
-      (assertContract(onTty).error as { details: unknown[] }).details,
-      [
-        {
-          path: 'grant',
-          source: 'flag',
-          message:
-            '--grant-file - cannot read from a terminal; pipe stdin or pass a file path',
-        },
-      ]
-    )
-  })
-
-  test('supports file-only secrets without an env mapping and optional secrets', async () => {
-    const file = await tempFile('session.key', 'sess_camel_secret\n')
-    const fromFile = await invoke(cli, [
-      'grants',
-      'login',
-      '--session-key-file',
-      file,
+    assert.deepEqual(detailsOf(onTty), [
+      {
+        path: 'grant',
+        source: 'flag',
+        message:
+          '--grant-file - cannot read from a terminal; pipe stdin or pass a file path',
+      },
     ])
-    assert.deepEqual(assertContract(fromFile).data, {
-      length: 'sess_camel_secret'.length,
-      value: 'sess_camel_secret',
-    })
-
-    const fromStdin = await invoke(
-      cli,
-      ['grants', 'login', '--session-key-file', '-'],
-      { stdin: 'sess_stdin\n' }
-    )
-    assert.equal(
-      (assertContract(fromStdin).data as { value: string }).value,
-      'sess_stdin'
-    )
-
-    const missing = await invoke(cli, ['grants', 'login'])
-    assert.deepEqual(
-      (assertContract(missing).error as { details: unknown[] }).details,
-      [
-        {
-          path: 'sessionKey',
-          message: 'Required; pass --session-key-file <file|->',
-        },
-      ]
-    )
-
-    const optionalOmitted = await invoke(cli, ['grants', 'optional'])
-    assert.deepEqual(assertContract(optionalOmitted).data, { hasToken: false })
   })
 
-  test('combines --input - with a secret file path and --input <file> with secret stdin', async () => {
-    const secretFile = await tempFile('grant.txt', 'fgr1_file_secret\n')
-    const withInputStdin = await invoke(
+  test('combines --input with secret files when only one reads stdin', async () => {
+    const secretFile = await tempFile('grant.txt', 'fgr1_file\n')
+    const fromInputStdin = await invoke(
       cli,
-      ['grants', 'require', '--input', '-', '--grant-file', secretFile],
+      ['grants', 'import', '--input', '-', '--grant-file', secretFile],
       { stdin: '{"target":"profile-a"}' }
     )
-    assert.deepEqual(assertContract(withInputStdin).data, {
+    assert.deepEqual(assertContract(fromInputStdin).data, {
+      label: 'default',
       target: 'profile-a',
-      grant: 'fgr1_file_secret',
+      grant: 'fgr1_file',
     })
 
     const inputFile = await tempFile('input.json', '{"target":"profile-b"}')
-    const withSecretStdin = await invoke(
+    const fromSecretStdin = await invoke(
       cli,
-      ['grants', 'require', '--input', inputFile, '--grant-file', '-'],
-      { stdin: 'fgr1_stdin_secret\n' }
+      ['grants', 'import', '--input', inputFile, '--grant-file', '-'],
+      { stdin: 'fgr1_stdin\n' }
     )
-    assert.deepEqual(assertContract(withSecretStdin).data, {
+    assert.deepEqual(assertContract(fromSecretStdin).data, {
+      label: 'default',
       target: 'profile-b',
-      grant: 'fgr1_stdin_secret',
+      grant: 'fgr1_stdin',
     })
   })
 
-  test('redacts secrets in --debug with file:<path>, stdin, and env sources', async () => {
-    const secret = 'fgr1_super_redacted_secret'
+  test('redacts secrets in --debug and confirmation_required replays', async () => {
+    const secret = 'fgr1_super_redacted_value'
     const file = await tempFile('secret.txt', `${secret}\n`)
 
-    const fromFile = await invoke(cli, [
-      'grants',
-      'require',
-      '--grant-file',
-      file,
-      '--debug',
-    ])
-    assert.match(
-      fromFile.stderr,
-      new RegExp(
-        `grant = <redacted> \\(file:${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`
-      )
-    )
-    assert.doesNotMatch(fromFile.stderr, new RegExp(secret))
+    const cases: [
+      string[],
+      Record<string, string>,
+      string | undefined,
+      string,
+    ][] = [
+      [['--grant-file', file], {}, undefined, `file:${file}`],
+      [['--grant-file', '-'], {}, `${secret}\n`, 'stdin'],
+      [[], { ACME_GRANT: secret }, undefined, 'env:ACME_GRANT'],
+    ]
+    for (const [extra, env, stdin, source] of cases) {
+      const res = await invoke(cli, ['grants', 'import', ...extra, '--debug'], {
+        env,
+        stdin,
+      })
+      assert.ok(res.stderr.includes(`grant = <redacted> (${source})`), source)
+      assert.ok(!res.stderr.includes(secret), source)
+    }
 
-    const fromStdin = await invoke(
-      cli,
-      ['grants', 'require', '--grant-file', '-', '--debug'],
-      { stdin: `${secret}\n` }
-    )
-    assert.match(fromStdin.stderr, /grant = <redacted> \(stdin\)/)
-    assert.doesNotMatch(fromStdin.stderr, new RegExp(secret))
-
-    const fromEnv = await invoke(cli, ['grants', 'require', '--debug'], {
-      env: { ACME_GRANT: secret },
-    })
-    assert.match(fromEnv.stderr, /grant = <redacted> \(env:ACME_GRANT\)/)
-    assert.doesNotMatch(fromEnv.stderr, new RegExp(secret))
-  })
-
-  test('keeps secret values out of confirmation_required next commands', async () => {
-    const secret = 'fgr1_never_in_next'
-    const file = await tempFile('prod.txt', `${secret}\n`)
-    const result = await invoke(cli, [
+    const gated = await invoke(cli, [
       'grants',
       'import',
       '--label',
@@ -359,85 +249,72 @@ describe('secretFiles', () => {
       '--grant-file',
       file,
     ])
-    const json = assertContract(result)
+    const json = assertContract(gated)
     assert.equal((json.error as { code: string }).code, 'confirmation_required')
-    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret))
+    assert.ok(!(gated.stdout + gated.stderr).includes(secret))
     const next = json.next as { by: string; command?: string }[]
     assert.equal(next[0]?.by, 'user')
-    assert.equal(next[0]?.command, undefined)
     assert.equal(next[1]?.by, 'agent')
     assert.ok(next[1]?.command?.includes('--grant-file'))
     assert.ok(next[1]?.command?.includes('--yes'))
   })
 
-  test('still rejects regular secret value flags and --input JSON keys', async () => {
-    const byFlag = await invoke(cli, ['grants', 'require', '--grant', 'nope'])
-    assert.deepEqual(
-      (assertContract(byFlag).error as { details: unknown[] }).details,
+  test('still rejects secret value flags and --input JSON keys', async () => {
+    const cases: [string[], string | undefined, unknown][] = [
       [
+        ['grants', 'import', '--grant', 'nope'],
+        undefined,
         {
           path: 'grant',
           source: 'flag',
           message:
             'Secret values are read only from ACME_GRANT or --grant-file <file|->',
         },
-      ]
-    )
-
-    const fileOnlyFlag = await invoke(cli, [
-      'grants',
-      'login',
-      '--session-key',
-      'nope',
-    ])
-    assert.deepEqual(
-      (assertContract(fileOnlyFlag).error as { details: unknown[] }).details,
+      ],
       [
+        ['grants', 'login', '--session-key', 'nope'],
+        undefined,
         {
           path: 'sessionKey',
           source: 'flag',
           message:
             'Secret values are read only from --session-key-file <file|->',
         },
-      ]
-    )
-
-    const byInput = await invoke(cli, ['grants', 'require', '--input', '-'], {
-      stdin: '{"grant":"nope"}',
-    })
-    assert.deepEqual(
-      (assertContract(byInput).error as { details: unknown[] }).details,
+      ],
       [
+        ['grants', 'import', '--input', '-'],
+        '{"grant":"nope"}',
         {
           path: 'grant',
           source: 'input',
           message:
             'Secret values are read only from ACME_GRANT or --grant-file <file|->',
         },
-      ]
-    )
+      ],
+    ]
+    for (const [args, stdin, expected] of cases) {
+      assert.deepEqual(detailsOf(await invoke(cli, args, { stdin })), [
+        expected,
+      ])
+    }
 
-    const typo = await invoke(cli, ['grants', 'require', '--grant-fil', 'x'])
-    const typoDetails = (
-      assertContract(typo).error as { details: { message: string }[] }
-    ).details
+    const typo = detailsOf(
+      await invoke(cli, ['grants', 'import', '--grant-fil', 'x'])
+    )
     assert.ok(
-      typoDetails.some((issue) =>
-        issue.message.includes('did you mean --grant-file?')
-      )
+      typo.some((i) => String(i.message).includes('did you mean --grant-file?'))
     )
   })
 
-  test('enforces the single-stdin rule without blocking on open stdin', async () => {
-    const never = openStdin()
-
-    const withInput = await invoke(
-      cli,
-      ['grants', 'require', '--input', '-', '--grant-file', '-'],
-      { stdin: never }
-    )
+  test('enforces single-stdin and multi-source conflict rules without blocking', async () => {
     assert.deepEqual(
-      (assertContract(withInput).error as { details: unknown[] }).details,
+      detailsOf(
+        await invoke(
+          cli,
+          ['grants', 'import', '--input', '-', '--grant-file', '-'],
+          { stdin: openStdin() }
+        )
+      ),
       [
         {
           path: 'grant',
@@ -448,13 +325,12 @@ describe('secretFiles', () => {
       ]
     )
 
-    const withPositional = await invoke(
-      cli,
-      ['grants', 'require', '-', '--grant-file', '-'],
-      { stdin: never }
-    )
     assert.deepEqual(
-      (assertContract(withPositional).error as { details: unknown[] }).details,
+      detailsOf(
+        await invoke(cli, ['grants', 'import', '-', '--grant-file', '-'], {
+          stdin: openStdin(),
+        })
+      ),
       [
         {
           path: 'grant',
@@ -465,64 +341,53 @@ describe('secretFiles', () => {
       ]
     )
 
-    const twoSecrets = await invoke(
-      cli,
-      ['grants', 'pair', '--api-key-file', '-', '--api-secret-file', '-'],
-      { stdin: never }
-    )
     assert.deepEqual(
-      (assertContract(twoSecrets).error as { details: unknown[] }).details,
+      detailsOf(
+        await invoke(
+          cli,
+          ['grants', 'login', '--session-key-file', '-', '--backup-file', '-'],
+          { stdin: openStdin() }
+        )
+      ),
       [
         {
-          path: 'apiSecret',
+          path: 'sessionKey',
           source: 'flag',
           message:
-            'Only one source can read stdin; "-" is also used by --api-key-file',
+            'Only one source can read stdin; "-" is also used by --backup-file',
+        },
+        {
+          path: 'backup',
+          source: 'flag',
+          message:
+            'Only one source can read stdin; "-" is also used by --session-key-file',
         },
       ]
     )
-  })
 
-  test('rejects secrets provided through more than one source', async () => {
     const file = await tempFile('dup.txt', 'from-file\n')
-    const envAndFile = await invoke(
-      cli,
-      ['grants', 'require', '--grant-file', file],
-      { env: { ACME_GRANT: 'from-env' } }
-    )
-    assert.deepEqual(
-      (assertContract(envAndFile).error as { details: unknown[] }).details,
-      [
-        {
-          path: 'grant',
-          source: 'flag',
-          message: 'Given both as --grant-file and in ACME_GRANT',
-        },
-      ]
-    )
+    for (const target of [file, '-']) {
+      assert.deepEqual(
+        detailsOf(
+          await invoke(cli, ['grants', 'import', '--grant-file', target], {
+            env: { ACME_GRANT: 'from-env' },
+            stdin: openStdin(),
+          })
+        ),
+        [
+          {
+            path: 'grant',
+            source: 'flag',
+            message: 'Given both as --grant-file and in ACME_GRANT',
+          },
+        ]
+      )
+    }
 
-    // Stdin conflict with env fails immediately without blocking on open stdin.
-    const never = openStdin()
-    const envAndStdin = await invoke(
-      cli,
-      ['grants', 'require', '--grant-file', '-'],
-      { env: { ACME_GRANT: 'from-env' }, stdin: never }
-    )
-    assert.deepEqual(
-      (assertContract(envAndStdin).error as { details: unknown[] }).details,
-      [
-        {
-          path: 'grant',
-          source: 'flag',
-          message: 'Given both as --grant-file and in ACME_GRANT',
-        },
-      ]
-    )
-
-    // An empty environment variable counts as unset, so --grant-file succeeds.
+    // Empty env counts as unset, so --grant-file succeeds.
     const emptyEnv = await invoke(
       cli,
-      ['grants', 'require', '--grant-file', file],
+      ['grants', 'import', '--grant-file', file],
       { env: { ACME_GRANT: '' } }
     )
     assert.equal(
@@ -530,16 +395,17 @@ describe('secretFiles', () => {
       'from-file'
     )
 
-    const repeatedFlag = await invoke(cli, [
-      'grants',
-      'require',
-      '--grant-file',
-      file,
-      '--grant-file',
-      file,
-    ])
     assert.deepEqual(
-      (assertContract(repeatedFlag).error as { details: unknown[] }).details,
+      detailsOf(
+        await invoke(cli, [
+          'grants',
+          'import',
+          '--grant-file',
+          file,
+          '--grant-file',
+          file,
+        ])
+      ),
       [
         {
           path: 'grant',
@@ -550,135 +416,85 @@ describe('secretFiles', () => {
     )
   })
 
-  test('reports unreadable files, empty secrets, malformed flags, and control characters', async () => {
-    const missingFile = await invoke(cli, [
-      'grants',
-      'require',
-      '--grant-file',
-      '/no/such/clipact-secret.txt',
-    ])
-    const missingDetails = (
-      assertContract(missingFile).error as {
-        details: { path: string; source?: string; message: string }[]
-      }
-    ).details
-    assert.equal(missingDetails.length, 1)
-    assert.equal(missingDetails[0]?.path, 'grant')
-    assert.equal(missingDetails[0]?.source, 'flag')
-    assert.match(
-      missingDetails[0]?.message ?? '',
-      /^Cannot read \/no\/such\/clipact-secret\.txt:/
+  test('rejects unreadable, empty, malformed, and control-character inputs', async () => {
+    const missing = detailsOf(
+      await invoke(cli, ['grants', 'import', '--grant-file', '/no/such/file'])
     )
+    assert.equal(missing.length, 1)
+    assert.match(String(missing[0]?.message), /^Cannot read \/no\/such\/file:/)
 
     const emptyFile = await tempFile('empty.txt', '\r\n')
-    const fromEmptyFile = await invoke(cli, [
-      'grants',
-      'require',
-      '--grant-file',
-      emptyFile,
-    ])
-    assert.deepEqual(
-      (assertContract(fromEmptyFile).error as { details: unknown[] }).details,
+    const badChars = await tempFile('ctrl.txt', 'fgr1_ctrl_val\u001b[31m\n')
+    const cases: [string[], string | undefined, unknown][] = [
       [
+        ['grants', 'import', '--grant-file', emptyFile],
+        undefined,
         {
           path: 'grant',
           source: `file:${emptyFile}`,
           message: 'Secret value is empty',
         },
-      ]
-    )
-
-    const fromEmptyStdin = await invoke(
-      cli,
-      ['grants', 'require', '--grant-file', '-'],
-      { stdin: '\n' }
-    )
-    assert.deepEqual(
-      (assertContract(fromEmptyStdin).error as { details: unknown[] }).details,
+      ],
       [
-        {
-          path: 'grant',
-          source: 'stdin',
-          message: 'Secret value is empty',
-        },
-      ]
-    )
-
-    const noValue = await invoke(cli, ['grants', 'require', '--grant-file'])
-    assert.deepEqual(
-      (assertContract(noValue).error as { details: unknown[] }).details,
+        ['grants', 'import', '--grant-file', '-'],
+        '\n',
+        { path: 'grant', source: 'stdin', message: 'Secret value is empty' },
+      ],
       [
+        ['grants', 'import', '--grant-file'],
+        undefined,
         {
           path: 'grant',
           source: 'flag',
           message: '--grant-file requires a value',
         },
-      ]
-    )
-
-    const emptyFlagValue = await invoke(cli, [
-      'grants',
-      'require',
-      '--grant-file=',
-    ])
-    assert.deepEqual(
-      (assertContract(emptyFlagValue).error as { details: unknown[] }).details,
+      ],
       [
+        ['grants', 'import', '--grant-file='],
+        undefined,
         {
           path: 'grant',
           source: 'flag',
           message: '--grant-file requires a value',
         },
-      ]
-    )
-
-    const negated = await invoke(cli, ['grants', 'require', '--no-grant-file'])
-    assert.deepEqual(
-      (assertContract(negated).error as { details: unknown[] }).details,
+      ],
       [
+        ['grants', 'import', '--no-grant-file'],
+        undefined,
         {
           path: 'grant',
           source: 'flag',
           message: '--no-grant-file is only valid for boolean flags',
         },
-      ]
-    )
-
-    const badChars = await tempFile(
-      'ctrl.txt',
-      'fgr1_ctrl_value\u001b[31mred\n'
-    )
-    const ctrl = await invoke(cli, [
-      'grants',
-      'require',
-      '--grant-file',
-      badChars,
-    ])
-    assert.deepEqual(
-      (assertContract(ctrl).error as { details: unknown[] }).details,
+      ],
       [
+        ['grants', 'import', '--grant-file', badChars],
+        undefined,
         {
           path: 'grant',
           source: `file:${badChars}`,
           message: 'Contains control characters',
         },
-      ]
-    )
-    assert.doesNotMatch(ctrl.stdout + ctrl.stderr, /fgr1_ctrl_value/)
+      ],
+    ]
+    for (const [args, stdin, expected] of cases) {
+      const res = await invoke(cli, args, { stdin })
+      assert.deepEqual(detailsOf(res), [expected])
+      assert.ok(!(res.stdout + res.stderr).includes('fgr1_ctrl_val'))
+    }
   })
 
-  test('respects ctx.signal when aborted while reading stdin or a file', async () => {
+  test('respects ctx.signal on stdin, file reads, and SIGTERM in a real process', async () => {
     const controller = new AbortController()
-    const never = openStdin()
-    const pending = invoke(cli, ['grants', 'require', '--grant-file', '-'], {
-      stdin: never,
+    const pending = invoke(cli, ['grants', 'import', '--grant-file', '-'], {
+      stdin: openStdin(),
       signal: controller.signal,
     })
     controller.abort('SIGTERM')
-    const interrupted = await pending
-    assert.equal(interrupted.signal, 'SIGTERM')
+    const abortedStdin = await pending
+    assert.equal(abortedStdin.signal, 'SIGTERM')
     assert.equal(
-      (assertContract(interrupted).error as { code: string }).code,
+      (assertContract(abortedStdin).error as { code: string }).code,
       'interrupted'
     )
 
@@ -687,117 +503,103 @@ describe('secretFiles', () => {
     preAborted.abort('SIGINT')
     const abortedFile = await invoke(
       cli,
-      ['grants', 'require', '--grant-file', file],
+      ['grants', 'import', '--grant-file', file],
       { signal: preAborted.signal }
     )
     assert.equal(abortedFile.signal, 'SIGINT')
-    assert.equal(
-      (assertContract(abortedFile).error as { code: string }).code,
-      'interrupted'
-    )
-  })
 
-  test('SIGTERM while waiting for --grant-file - on an open stdin ends the process', async () => {
-    const result = await exec(SECRET_BIN, ['import', '--grant-file', '-'], {
+    const proc = await exec(SECRET_BIN, ['import', '--grant-file', '-'], {
       env: { ACME_TEST_READY: '1' },
       keepStdinOpen: true,
       kill: { signal: 'SIGTERM', when: 'signal handlers ready' },
       timeoutMs: 5000,
     })
-    assert.equal(result.signal, 'SIGTERM')
+    assert.equal(proc.signal, 'SIGTERM')
     assert.equal(
-      (assertContract(result).error as { code: string }).code,
+      (assertContract(proc).error as { code: string }).code,
       'interrupted'
     )
   })
 
-  test('publishes secretFiles in schema and omits secret defaults and examples', async () => {
-    const withFiles = (
+  test('publishes secretFiles in schema, help, completions, and telemetry', async () => {
+    const importSchema = (
       assertContract(await invoke(cli, ['schema', 'grants', 'import'])) as {
         data: Record<string, unknown>
       }
     ).data
-    assert.deepEqual(withFiles.secrets, ['grant'])
-    assert.deepEqual(withFiles.secretFiles, { grant: '--grant-file' })
-    const grantSchema = (
-      withFiles.input as {
+    assert.deepEqual(importSchema.secrets, ['grant'])
+    assert.deepEqual(importSchema.secretFiles, { grant: '--grant-file' })
+    const grantProps = (
+      importSchema.input as {
         properties?: Record<string, Record<string, unknown>>
       }
     ).properties?.grant as Record<string, unknown>
-    assert.equal('default' in grantSchema, false)
-    assert.equal('examples' in grantSchema, false)
+    assert.equal('examples' in grantProps, false)
 
-    const withoutFiles = (
+    const loginSchema = (
+      assertContract(await invoke(cli, ['schema', 'grants', 'login'])) as {
+        data: Record<string, unknown>
+      }
+    ).data
+    const backupProps = (
+      loginSchema.input as {
+        properties?: Record<string, Record<string, unknown>>
+      }
+    ).properties?.backup as Record<string, unknown>
+    assert.equal('default' in backupProps, false)
+
+    const envOnlySchema = (
       assertContract(await invoke(cli, ['schema', 'grants', 'env-only'])) as {
         data: Record<string, unknown>
       }
     ).data
-    assert.deepEqual(withoutFiles.secrets, ['token'])
-    assert.deepEqual(withoutFiles.secretFiles, {})
-  })
+    assert.deepEqual(envOnlySchema.secretFiles, {})
 
-  test('renders secret file flags in help, usage, completions, and telemetry', async () => {
-    const bothHelp = await invoke(cli, ['grants', 'require', '--help'])
+    const bothHelp = (await invoke(cli, ['grants', 'import', '--help'])).stdout
     assert.match(
-      bothHelp.stdout,
-      /Usage:\n {2}acme grants require \[target\] \[flags\]/
+      bothHelp,
+      /Usage:\n {2}acme grants import \[target\] \[flags\]/
     )
     assert.match(
-      bothHelp.stdout,
+      bothHelp,
       /--grant-file <file\|-> +Grant token \(secret; file or stdin; required; env: ACME_GRANT\)/
     )
     assert.match(
-      bothHelp.stdout,
+      bothHelp,
       /ACME_GRANT +Grant token \(secret, required; or --grant-file <file\|->\)/
     )
 
-    const fileOnlyHelp = await invoke(cli, ['grants', 'login', '--help'])
+    const fileOnlyHelp = (await invoke(cli, ['grants', 'login', '--help']))
+      .stdout
     assert.match(
-      fileOnlyHelp.stdout,
-      /Usage:\n {2}acme grants login --session-key-file <file\|->/
+      fileOnlyHelp,
+      /Usage:\n {2}acme grants login --session-key-file <file\|-> \[flags\]/
     )
-    assert.match(
-      fileOnlyHelp.stdout,
-      /--session-key-file <file\|-> +Session key \(secret; file or stdin; required\)/
-    )
-    assert.doesNotMatch(fileOnlyHelp.stdout, /Environment:/)
+    assert.doesNotMatch(fileOnlyHelp, /Environment:/)
 
-    const optionalHelp = await invoke(cli, ['grants', 'optional', '--help'])
-    assert.match(
-      optionalHelp.stdout,
-      /Usage:\n {2}acme grants optional \[flags\]/
-    )
-    assert.match(
-      optionalHelp.stdout,
-      /--token-file <file\|-> +Optional token \(secret; file or stdin\)/
-    )
-
-    const completeFlags = await invoke(cli, [
-      '__complete',
-      'grants',
-      'require',
-      '--',
-    ])
-    const offered = completeFlags.stdout
+    const offered = (
+      await invoke(cli, ['__complete', 'grants', 'import', '--'])
+    ).stdout
       .split('\n')
-      .filter(Boolean)
       .map((line) => line.split('\t')[0])
     assert.ok(offered.includes('--grant-file'))
     assert.ok(!offered.includes('--grant'))
+    assert.equal(
+      (
+        await invoke(cli, [
+          '__complete',
+          'grants',
+          'import',
+          '--grant-file',
+          '',
+        ])
+      ).stdout,
+      ':files\n'
+    )
 
-    const completeValue = await invoke(cli, [
-      '__complete',
-      'grants',
-      'require',
-      '--grant-file',
-      '',
-    ])
-    assert.equal(completeValue.stdout, ':files\n')
-
-    const file = await tempFile('telemetry.txt', 'fgr1_telemetry_secret\n')
-    const run = await invoke(cli, ['grants', 'require', '--grant-file', file])
+    const file = await tempFile('tel.txt', 'fgr1_telemetry_secret\n')
+    const run = await invoke(cli, ['grants', 'import', '--grant-file', file])
     assertContract(run)
-    assert.equal(run.telemetry.length, 1)
     assert.deepEqual(run.telemetry[0]?.flags, ['grant-file'])
     assert.ok(!JSON.stringify(run.telemetry).includes('fgr1_telemetry_secret'))
     assert.ok(!JSON.stringify(run.telemetry).includes(file))

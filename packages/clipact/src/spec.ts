@@ -135,49 +135,37 @@ export function resolveSpec(command: AnyCommand, path: string): CommandSpec {
   }
 
   const byFlag = new Map<string, FieldSpec>()
+  const bySecretFileFlag = new Map<string, FieldSpec>()
+  const checkFlag = (name: string, label: string, field: FieldSpec) => {
+    if (FRAMEWORK_FLAGS.some((flag) => flag.name === name)) {
+      throw new DefinitionError(
+        path,
+        `${label} clashes with the framework flag --${name}`
+      )
+    }
+    const existing = byFlag.get(name) ?? bySecretFileFlag.get(name)
+    if (existing) {
+      throw new DefinitionError(
+        path,
+        existing.flag === name && field.flag === name
+          ? `fields "${existing.name}" and "${field.name}" both use --${name}`
+          : `${label} clashes with field "${existing.name}"`
+      )
+    }
+  }
   for (const field of fields) {
-    if (FRAMEWORK_FLAGS.some((flag) => flag.name === field.flag)) {
-      throw new DefinitionError(
-        path,
-        `field "${field.name}" clashes with the framework flag --${field.flag}`
-      )
-    }
-    const other = byFlag.get(field.flag)
-    if (other) {
-      throw new DefinitionError(
-        path,
-        `fields "${other.name}" and "${field.name}" both use --${field.flag}`
-      )
-    }
+    checkFlag(field.flag, `field "${field.name}"`, field)
     byFlag.set(field.flag, field)
   }
-
-  const bySecretFileFlag = new Map<string, FieldSpec>()
   for (const field of fields) {
-    if (!field.secretFileFlag) {
-      continue
-    }
-    if (FRAMEWORK_FLAGS.some((flag) => flag.name === field.secretFileFlag)) {
-      throw new DefinitionError(
-        path,
-        `secret file flag --${field.secretFileFlag} of "${field.name}" clashes with the framework flag --${field.secretFileFlag}`
+    if (field.secretFileFlag) {
+      checkFlag(
+        field.secretFileFlag,
+        `secret file flag --${field.secretFileFlag} of "${field.name}"`,
+        field
       )
+      bySecretFileFlag.set(field.secretFileFlag, field)
     }
-    const existingField = byFlag.get(field.secretFileFlag)
-    if (existingField) {
-      throw new DefinitionError(
-        path,
-        `secret file flag --${field.secretFileFlag} of "${field.name}" clashes with field "${existingField.name}"`
-      )
-    }
-    const existingSecret = bySecretFileFlag.get(field.secretFileFlag)
-    if (existingSecret) {
-      throw new DefinitionError(
-        path,
-        `fields "${existingSecret.name}" and "${field.name}" both use --${field.secretFileFlag}`
-      )
-    }
-    bySecretFileFlag.set(field.secretFileFlag, field)
   }
 
   let outputJsonSchema: JsonSchema | undefined
