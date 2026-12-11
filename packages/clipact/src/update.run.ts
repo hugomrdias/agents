@@ -389,6 +389,31 @@ function safeCwd(): string {
 }
 
 /**
+ * Resolves `argv1` from `runtime` when explicitly present (preserving an
+ * explicit `undefined`), otherwise falls back to `process.argv[1]`.
+ */
+function resolveArgv1(runtime?: UpdateRuntime): string | undefined {
+  return runtime && 'argv1' in runtime ? runtime.argv1 : process.argv[1]
+}
+
+/**
+ * Runs {@link detectInstallMethod} with `env` and any overrides on `runtime`,
+ * resolving `argv1` via {@link resolveArgv1}.
+ */
+function detectInstallFromRuntime(
+  env: Env,
+  runtime?: UpdateRuntime
+): DetectedInstall {
+  return detectInstallMethod({
+    execPath: runtime?.execPath,
+    argv1: resolveArgv1(runtime),
+    env,
+    cwd: runtime?.cwd,
+    realpathSync: runtime?.realpathSync,
+  })
+}
+
+/**
  * Synchronously reads `<dir>/update-check.json`. Returns `undefined` when the
  * folder or file is missing, unreadable, or corrupt. Never throws.
  */
@@ -694,7 +719,7 @@ export function spawnUpdateWorker(
     return
   }
   const execPath = runtime.execPath ?? process.execPath
-  const argv1 = runtime.argv1 ?? process.argv[1]
+  const argv1 = resolveArgv1(runtime)
   const args = install.isCompiled
     ? []
     : argv1
@@ -860,13 +885,7 @@ export function resolveUpdateStatus(params: {
   runtime?: UpdateRuntime
 }): UpdateStatus {
   const { cli, envPrefix, env, mode, stderrIsTTY, dir, runtime } = params
-  const install = detectInstallMethod({
-    execPath: runtime?.execPath,
-    argv1: runtime?.argv1,
-    env,
-    cwd: runtime?.cwd,
-    realpathSync: runtime?.realpathSync,
-  })
+  const install = detectInstallFromRuntime(env, runtime)
   const cache = params.cacheLoaded ? params.cache : readUpdateCacheSync(dir)
   const latestVersion = cache?.latestVersion
   const updateAvailable =
@@ -943,13 +962,7 @@ export async function finishUpdateCheck(params: {
   if (suppression.suppressed) {
     return
   }
-  const install = detectInstallMethod({
-    execPath: runtime?.execPath,
-    argv1: runtime?.argv1,
-    env,
-    cwd: runtime?.cwd,
-    realpathSync: runtime?.realpathSync,
-  })
+  const install = detectInstallFromRuntime(env, runtime)
   const cache = params.cacheLoaded ? params.cache : readUpdateCacheSync(dir)
   if (
     cache?.latestVersion &&
@@ -1472,7 +1485,7 @@ export function upgradeHandler(
     }
     const { env, dir, runtime } = context
     const execPath = runtime?.execPath ?? process.execPath
-    const argv1 = runtime?.argv1 ?? process.argv[1]
+    const argv1 = resolveArgv1(runtime)
     const platform = runtime?.platform ?? process.platform
     const arch = runtime?.arch ?? process.arch
     const now = runtime?.now ?? Date.now
@@ -1497,13 +1510,7 @@ export function upgradeHandler(
       requestedVersion = normalizeVersion(ctx.input.target)
     }
 
-    const install = detectInstallMethod({
-      execPath,
-      argv1,
-      env,
-      cwd: runtime?.cwd,
-      realpathSync: runtime?.realpathSync,
-    })
+    const install = detectInstallFromRuntime(env, runtime)
 
     // 1. Ephemeral (npx / dlx): refuse with clear guidance.
     if (install.installMethod === 'ephemeral') {
