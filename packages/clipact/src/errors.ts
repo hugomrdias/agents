@@ -162,21 +162,40 @@ export const STORAGE_ERRORS: Readonly<ErrorRegistry> = Object.freeze({
   },
 })
 
+/** Error codes of the framework's `upgrade` command, registered when it is installed. */
+export const UPDATE_ERRORS: Readonly<ErrorRegistry> = Object.freeze({
+  upgrade_unsupported: {
+    description:
+      'Self-upgrade is not supported for this installation method, platform, or configuration.',
+  },
+  upgrade_failed: {
+    description:
+      'Downloading, verifying, or installing the new release failed.',
+  },
+  checksum_mismatch: {
+    description:
+      'The downloaded release binary did not match the expected SHA-256 checksum.',
+  },
+})
+
 /**
  * Returns a CLI's full error registry: the framework's codes and its own.
  * Throws a `TypeError` when the CLI redefines a framework code.
  *
  * @param own - The CLI's `errors` option.
  * @param skills - Whether the framework's `skills` commands are installed.
+ * @param upgrade - Whether the framework's `upgrade` command is installed.
  */
 export function errorRegistry(
   own: ErrorRegistry | undefined,
-  skills: boolean
+  skills: boolean,
+  upgrade = false
 ): Readonly<ErrorRegistry> {
   const framework = {
     ...BUILTIN_ERRORS,
     ...STORAGE_ERRORS,
     ...(skills ? SKILLS_ERRORS : {}),
+    ...(upgrade ? UPDATE_ERRORS : {}),
   }
   for (const code of Object.keys(own ?? {})) {
     if (code in framework) {

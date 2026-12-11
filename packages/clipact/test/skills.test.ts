@@ -411,6 +411,68 @@ describe('stale skill notice', () => {
     const human = await humanRun()
     assert.doesNotMatch(human.stderr, /skill/)
   })
+
+  test('suggests reinstalling stale global skills with --scope global', async () => {
+    await skills('install', '--scope', 'global', '--target', 'claude')
+    const manifestPath = join(home, '.claude/skills/acme/.clipact.json')
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+    await writeFile(
+      manifestPath,
+      JSON.stringify({ ...manifest, version: '1.0.0' })
+    )
+
+    const human = await humanRun()
+    assert.equal(human.exitCode, 0)
+    assert.doesNotMatch(human.stdout, /skill/)
+    assert.match(
+      human.stderr,
+      /acme: the installed global "acme" skill is from version 1\.0\.0; run "acme skills install --scope global" to update it\./
+    )
+
+    const machine = await invoke(cli, ['artifacts', 'label', 'id1', 'a'])
+    assert.equal(machine.stderr, '')
+  })
+
+  test('reports both project and global stale skills without duplicating when cwd is home', async () => {
+    await skills('install', '--target', 'agents')
+    await skills('install', '--scope', 'global', '--target', 'claude')
+    for (const manifestPath of [
+      join(project, '.agents/skills/acme/.clipact.json'),
+      join(home, '.claude/skills/acme/.clipact.json'),
+    ]) {
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+      await writeFile(
+        manifestPath,
+        JSON.stringify({ ...manifest, version: '1.0.0' })
+      )
+    }
+
+    const both = await humanRun()
+    assert.match(both.stderr, /run "acme skills install" to update it\./)
+    assert.match(
+      both.stderr,
+      /run "acme skills install --scope global" to update it\./
+    )
+
+    // When cwd is the home directory, only print one notice.
+    process.chdir(home)
+    const inHome = await humanRun()
+    const matches = inHome.stderr.match(/skill is from version 1\.0\.0/g) ?? []
+    assert.equal(matches.length, 1)
+  })
+
+  test('stays quiet for a symlinked global skill directory outside home', async () => {
+    const outside = join(home, '..', 'outside-global')
+    await mkdir(join(outside, 'skills/acme'), { recursive: true })
+    await writeFile(
+      join(outside, 'skills/acme/.clipact.json'),
+      JSON.stringify({ cli: 'acme', version: '1.0.0', files: {} })
+    )
+    await symlink(outside, join(home, '.claude'))
+
+    const human = await humanRun()
+    assert.doesNotMatch(human.stderr, /skill/)
+  })
 })
 
 describe('skills safety', () => {

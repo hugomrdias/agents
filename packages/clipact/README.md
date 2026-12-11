@@ -31,9 +31,11 @@ The [launchpad example](../../examples/launchpad/README.md) is a complete CLI th
   - [Shell completions](#shell-completions)
   - [Agent skills](#agent-skills)
   - [Telemetry](#telemetry)
+  - [Updates](#updates)
   - [Built-in flags and variables](#built-in-flags-and-variables)
 - [API reference](#api-reference)
 - [Testing API](#testing-api)
+- [Standalone executables and releases](#standalone-executables-and-releases)
 - [Performance](#performance)
 - [Not yet implemented](#not-yet-implemented)
 - [Development](#development)
@@ -315,6 +317,7 @@ Every CLI has one folder for the files it keeps between runs, named after the CL
 The folder holds three kinds of files:
 
 - `clipact.json`, clipact's own file: the saved [telemetry](#telemetry) choice, whether the notice was shown, and the installation ID. Don't write it.
+- `update-check.json`, the cached [update check](#updates) result, when `update` is configured.
 - `config.json`, the CLI's store, when it defines one.
 - Any file the CLI adds itself, such as a database.
 
@@ -427,6 +430,7 @@ Throw a `CliError` for an expected failure. In strict mode, clipact checks that 
 | `skill_conflict` | `skills install`, when `skills` is configured (see [Agent skills](#agent-skills)) | `false` |
 | `state_unwritable` | `ctx.dir()`, store writes, `telemetry enable`, and `telemetry disable` (see [Storage](#storage)) | `false` |
 | `config_invalid` | Reading a store file that is corrupt or fails its schema (see [Storage](#storage)) | `false` |
+| `upgrade_unsupported`, `upgrade_failed`, `checksum_mismatch` | `upgrade`, when `update` is configured (see [Updates](#updates)) | `false` |
 | Your codes | Handlers | Default `false` |
 
 An explicit `retryable` always wins. clipact never retries. Handlers and SDKs own request-level retries and backoff, and a handler sets `retryable: true` only when the same command is safe to run again.
@@ -469,9 +473,9 @@ clipact registers its signal listeners with `process.once`, so a second signal e
 | Command | Output |
 | --- | --- |
 | `acme --version` | The version, on stdout |
-| `acme --help`, `acme <group> --help` | Every command below that point, with descriptions. Root help also has an **Environment** section: each [global](#globals), then `<PREFIX>_OUTPUT`, `<PREFIX>_AGENT`, `<PREFIX>_CONFIG_DIR`, and, with [telemetry](#telemetry), `<PREFIX>_TELEMETRY`. |
+| `acme --help`, `acme <group> --help` | Every command below that point, with descriptions. Root help also has an **Environment** section: each [global](#globals), then `<PREFIX>_OUTPUT`, `<PREFIX>_AGENT`, `<PREFIX>_CONFIG_DIR`, `<PREFIX>_TELEMETRY` with [telemetry](#telemetry), and `<PREFIX>_NO_UPDATE_NOTIFIER` with [updates](#updates). |
 | `acme <command> --help` | Usage, arguments, flags with defaults and variables, secrets, examples, and side effects. With globals, a line points to root help for them. |
-| `acme schema --list` | `data` is `{ name, version, commands: [{ command, description, readOnly, idempotent, confirm, dryRun }], env, globals, result }`. `env` is `{ output, agent, telemetry, config }`, the framework variable names. `globals` is `{ env, secrets, input }`, as in `schema <command>`, and only appears when the CLI has globals. `env` and `globals` appear only for the root. `result` is the JSON Schema of the result envelope. |
+| `acme schema --list` | `data` is `{ name, version, commands: [{ command, description, readOnly, idempotent, confirm, dryRun }], env, globals, result }`. `env` is `{ output, agent, telemetry, config, noUpdateNotifier }`, the framework variable names. `globals` is `{ env, secrets, input }`, as in `schema <command>`, and only appears when the CLI has globals. `env` and `globals` appear only for the root. `result` is the JSON Schema of the result envelope. |
 | `acme schema <command>` | `data` is `{ command, description, examples, positionals, env, secrets, readOnly, idempotent, confirm, dryRun, input, output, errors }`. `input` and `output` are JSON Schema 2020-12, and `output` describes `data`. `errors` maps each code to `{ description, details }`. `confirm` is `null`, `{ when: 'always', reason }`, or `{ when: 'conditional' }`. |
 | `acme completion <bash\|zsh\|fish>` | A shell completion script, on stdout in every mode (see [Shell completions](#shell-completions)) |
 
@@ -567,13 +571,14 @@ clipact ignores a manifest that lists a path outside its directory, so that copy
 
 `install` replaces each installed file instead of writing into it, so read-only files update too. `uninstall` and `--force` delete only files whose content still matches the manifest. No other command installs skills.
 
-When another version installed the project copy, the CLI prints one stderr line after each command in human mode:
+When another version installed a project or global copy, the CLI prints one stderr line per stale scope after each command in human mode:
 
 ```text
 acme: the installed "acme" skill is from version 0.9.0; run "acme skills install" to update it.
+acme: the installed global "acme" skill is from version 0.9.0; run "acme skills install --scope global" to update it.
 ```
 
-If the root defines its own `skills` command or group, clipact does not add the built-in one.
+If the current working directory is the home directory, clipact prints one line instead of duplicating the notice. If the root defines its own `skills` command or group, clipact does not add the built-in one.
 
 ### Telemetry
 
@@ -644,6 +649,62 @@ A handler can read the same status with `await ctx.telemetry()`. Check `optedOut
 
 If the root defines its own `telemetry` command or group, clipact does not add the built-in one and still sends events.
 
+### Updates
+
+To check for new releases in interactive human sessions and add a built-in `upgrade` command, pass `update` to `defineCli`:
+
+```ts
+defineCli({
+  name: 'acme',
+  version: '1.0.0',
+  envPrefix: 'ACME',
+  commands,
+  update: {
+    npm: 'acme',
+    homebrew: 'acme/tap/acme',
+    manifestUrl: 'https://api.acme.dev/cli/latest.json',
+    intervalMs: 24 * 60 * 60 * 1000,
+    command: 'upgrade',
+  },
+})
+```
+
+clipact detects how the current process was installed so notices and upgrades do not fight a package manager:
+
+| `installMethod` | Detected when |
+| --- | --- |
+| `homebrew` | Running as a compiled executable whose resolved path is inside `/opt/homebrew/`, `/usr/local/Cellar/`, `linuxbrew`, `HOMEBREW_PREFIX`, or a `Cellar` directory. |
+| `standalone` | Running as a compiled executable outside a Homebrew prefix. |
+| `ephemeral` | Running under Node or Bun via `npx`, `pnpm dlx`, `yarn dlx`, or `bunx` (`_npx`, `dlx`, `dlx-*`, `bunx-*`, `npm_command=exec`, or `npm_lifecycle_event=npx`). |
+| `npm` | Running under Node or Bun managed locally or globally by `npm`, `pnpm`, `yarn`, or `bun`. |
+
+On eligible runs, clipact reads `<dir>/update-check.json` synchronously at startup so commands never wait on the network. After the command finishes, it prints a one-line notice to stderr when the cached `latestVersion` is newer than `cli.version`, tailored to the detected install method (`brew upgrade <formula>`, `npm install --global <pkg>@latest`, `acme upgrade`, or `npx <pkg>@latest`).
+
+When `intervalMs` (default 24 hours) has passed since `lastAttemptedAt`, clipact spawns a detached, unref'd self-worker with `CLIPACT_INTERNAL_UPDATE_CHECK=1`. `cli.run()` handles that variable before argument parsing and exits silently, so the worker runs identically under Node.js and single-file compiled binaries and stays out of `--help`, `schema`, and `completion`. Throttling uses `lastAttemptedAt` rather than `lastSuccessfulAt` so offline machines do not retry on every run. The worker guards writes with `<dir>/update-check.lock` (recovering locks older than 60 seconds), fetches `manifestUrl` (or the npm registry when only `npm` is set) with a 3-second `AbortSignal.timeout`, writes `update-check.json` via an atomic temp-file rename, and ignores errors.
+
+clipact suppresses both the background check and the stderr notice when any of these apply:
+
+- Machine mode (`--json`, `--format json`, `<PREFIX>_OUTPUT=json`, or non-TTY stdout)
+- Agent mode (detected agent, `--agent`, or `<PREFIX>_AGENT=1`)
+- Non-TTY stderr
+- `CI` is set
+- Inside `clipact/testing` (`invoke` disables checks; `exec` sets `NO_UPDATE_NOTIFIER=1`)
+- `NO_UPDATE_NOTIFIER=1` or `<PREFIX>_NO_UPDATE_NOTIFIER=1` is set
+- Running `--help`, `--version`, `schema`, `completion`, or the `upgrade` command
+
+Handlers can read the same metadata with `await ctx.update()`, such as in a `doctor` command. It returns `{ version, installMethod, packageManager?, updateAvailable, latestVersion?, lastAttemptedAt?, lastSuccessfulAt?, notifierDisabled, disabledBy? }` from the local cache without touching the network or throwing, even when `update` is not configured.
+
+Unless `update.command` is `false` or the root defines its own command with that name, clipact adds a lazy `upgrade [target] [--dry-run]` command:
+
+| `installMethod` | `acme upgrade` behavior |
+| --- | --- |
+| `standalone` | Fetches `manifestUrl`, resolves the platform asset (`darwin-arm64`, `linux-x64`, `windows-x64`, and so on), downloads the binary, verifies its SHA-256 checksum, and atomically replaces the executable via a same-directory temp file and rename. Refuses in-place replacement on Windows with `upgrade_unsupported` and a manual download `next` step. |
+| `homebrew` | Never mutates the Cellar. Prints `brew upgrade <formula>` in human mode and returns `status: "manual"` with a `by: "user"` `next` step in machine mode. |
+| `npm` | For global installs, runs the detected package manager (`npm`, `pnpm`, `yarn`, or `bun`). For local project installs, returns `status: "manual"` with the local command in a `by: "user"` `next` step instead of editing project dependencies. |
+| `ephemeral` | Fails with `upgrade_unsupported` and a `by: "user"` `next` step to run `npx <pkg>@latest` (or `pnpm dlx`, `yarn dlx`, `bunx`). |
+
+When both `skills` and `update` are configured, `upgrade` invokes the newly installed binary after replacing a standalone binary or finishing a global package-manager update. It refreshes only already-installed, managed, unedited (`stale`) global skill copies, preserving the user's installed targets (`agents` or `claude`). Edited, unmanaged, and symlinked copies are skipped without failing the upgrade and reported in `data.skills` and `next`. Project skills are never modified during `upgrade`; if the current working directory has stale project skills, `upgrade` includes a `by: "agent"` `next` step pointing to `acme skills install`.
+
 ### Built-in flags and variables
 
 | Flag | Where | Effect |
@@ -670,10 +731,11 @@ An input field cannot use a framework flag's name: `json`, `format`, `agent`, `i
 | `CI` | Set, non-empty, and not `0` or `false` | No prompts |
 | `DO_NOT_TRACK` | Set, non-empty, and not `0` or `false` | Turn telemetry off |
 | `<PREFIX>_TELEMETRY` | `1`, `0`, `true`, `false`, `log` | Turn telemetry on or off, or print events instead of sending them |
+| `NO_UPDATE_NOTIFIER`, `<PREFIX>_NO_UPDATE_NOTIFIER` | Set, non-empty, and not `0` or `false` | Disable update checks and notices |
 | `CODEX_SANDBOX_NETWORK_DISABLED` | Set, non-empty, and not `0` or `false` | Turn telemetry off, unless `<PREFIX>_TELEMETRY=log` |
 | `NO_COLOR`, `FORCE_COLOR`, `TERM` | Standard | Color in human mode |
 
-`<PREFIX>` is `envPrefix`, or the CLI name by default, upper-cased with each run of other characters replaced by `_`. For example, `acme` becomes `ACME`. It names only these four variables: globals and command `env` mappings use the names they declare.
+`<PREFIX>` is `envPrefix`, or the CLI name by default, upper-cased with each run of other characters replaced by `_`. For example, `acme` becomes `ACME`. It names only these five variables: globals and command `env` mappings use the names they declare.
 
 ## API reference
 
@@ -696,19 +758,20 @@ Creates a CLI from its command tree.
 | `errors` | `ErrorRegistry?` | Every error code the commands return besides the built-in codes, as `{ [code]: { description, details? } }`, where `details` is a `Schema`. See [Errors](#errors). |
 | `telemetry` | `{ sender: URL \| string, default?: 'on' \| 'off', docs?: string }`? | Sends usage events through the `sender` module and adds the [`telemetry` commands](#telemetry). |
 | `store` | `Store?` | The CLI's store, created by [`defineStore`](#definestoreoptions-store). |
+| `update` | `UpdateOptions?` | Opt-in update checks, notices, and lazy [`upgrade` command](#updates). |
 
 The returned `Cli` has these members:
 
 | Member | Description |
 | --- | --- |
-| `run(argv = process.argv): Promise<void>` | Runs with the real process. It installs signal, EPIPE, and crash handlers, sets `process.exitCode`, and re-raises an interrupting signal. It drops the first two `argv` entries. |
+| `run(argv = process.argv): Promise<void>` | Runs with the real process. It handles the internal update-check worker before parsing, installs signal, EPIPE, and crash handlers, sets `process.exitCode`, and re-raises an interrupting signal. It drops the first two `argv` entries. |
 | `execute(args, io, options?): Promise<Outcome>` | Runs one invocation against injected streams without touching the process. `args` excludes `node` and the script. `invoke` uses it. |
-| `options` | The `CliOptions` given to `defineCli`, with the built-in `skills`, `telemetry`, `schema`, and `completion` commands appended to `commands`. |
+| `options` | The `CliOptions` given to `defineCli`, with the built-in `skills`, `telemetry`, `upgrade`, `schema`, and `completion` commands appended to `commands`. |
 | `root` | The root group of the command tree, including the built-in commands. |
 | `envPrefix` | The resolved prefix, such as `ACME`. |
 | `errors` | The full error registry: the built-in codes and the CLI's `errors`. |
 
-`ExecuteOptions` has four optional fields. `signal` interrupts the command when it is aborted with a signal name, such as `'SIGTERM'`, as the reason. `crash` is a promise that rejects with an uncaught error. `strict` turns on the contract checks. `telemetry` receives each telemetry event instead of the sender.
+`ExecuteOptions` has five optional fields. `signal` interrupts the command when it is aborted with a signal name, such as `'SIGTERM'`, as the reason. `crash` is a promise that rejects with an uncaught error. `strict` turns on the contract checks. `telemetry` receives each telemetry event instead of the sender. `updateCheck` enables or disables background update checks and notices (default `true`; `invoke` sets it to `false`).
 
 `Outcome` is `{ exitCode: 0 | 1, result, signal }`. `result` is the result object, or `undefined` for help and version. `signal` is the signal to re-raise.
 
@@ -761,6 +824,7 @@ Pairs a handler with its definition for typing. Default-export the result from t
 | `telemetry()` | Resolves `{ enabled, optedOut, source, variable? }`. See [Telemetry](#telemetry). |
 | `dir({ create? }?)` | Resolves the CLI's folder, creating it unless `create` is `false`. See [Storage](#storage). |
 | `storage()` | Resolves `{ dir, source, variable? }` without touching the disk. See [Storage](#storage). |
+| `update()` | Resolves `{ version, installMethod, packageManager?, updateAvailable, latestVersion?, lastAttemptedAt?, lastSuccessfulAt?, notifierDisabled, disabledBy? }` without using the network. See [Updates](#updates). |
 | `ok(data, { next? }?)` | Creates the success result. `output` types `data`. Without an output schema, `data` is optional and defaults to `{}`. |
 
 ### `defineGlobals(options): Globals`
@@ -822,6 +886,7 @@ new CliError({ code, message, retryable?, retryAfterSeconds?, details?, next?, c
 | `InputOf<S>`, `ParsedOf<S>`, `DataOf<S>` | Input before parsing, input after parsing, and handler data for a schema. |
 | `TelemetryEvent`, `TelemetryEnv`, `TelemetrySender`, `TelemetryOptions`, `TelemetryStatus` | The event, its `env` block, the sender module's default export, the `telemetry` option, and the status. See [Telemetry](#telemetry). |
 | `StorageStatus` | `{ dir, source, variable? }`, as `ctx.storage()` returns it. See [Storage](#storage). |
+| `InstallMethod`, `PackageManager`, `UpdateOptions`, `UpdateStatus` | Install-method union, package-manager union, `update` config, and `ctx.update()` status. See [Updates](#updates). |
 | `Command`, `AnyCommand`, `Group`, `CommandNode`, `CommandOptions`, `CliOptions`, `Context`, `Handler`, `Ok`, `Mode`, `ProgressEvent`, `PromptOptions`, `Checkpoint`, `Globals`, `GlobalsOptions`, `AnyGlobals`, `Store`, `StoreOptions`, `AnyStore`, `Schema`, `Io`, `OutputStream`, `Env`, `Outcome`, `ExecuteOptions` | Types used above. |
 
 ## Testing API
@@ -830,8 +895,8 @@ new CliError({ code, message, retryable?, retryAfterSeconds?, details?, next?, c
 
 | Export | Description |
 | --- | --- |
-| `invoke(cli, args, options?)` | Runs in process with captured streams. Options are `env` (empty by default, so the runner's agent variables do not leak in), `stdin` (text or a stream), `tty`, `signal`, and `strict` (default `true`). Framework variables, command `env` fallbacks, and globals all come from `env`. `process.env` is never read. Returns `RunResult & { outcome, telemetry }`, where `telemetry` lists the events the run would have sent. It never starts the sender. |
-| `exec(bin, args, options?)` | Spawns `node <bin> …` without a TTY and with only `PATH` and `DO_NOT_TRACK=1` set, so tests send no telemetry. Options are `env`, `stdin`, `keepStdinOpen`, `kill: { signal, when?, afterMs? }`, and `timeoutMs`. `kill` sends the signal once stderr contains `when`, or after `afterMs`. |
+| `invoke(cli, args, options?)` | Runs in process with captured streams. Options are `env` (empty by default, so the runner's agent variables do not leak in), `stdin` (text or a stream), `tty`, `signal`, and `strict` (default `true`). Framework variables, command `env` fallbacks, and globals all come from `env`. `process.env` is never read. Returns `RunResult & { outcome, telemetry }`, where `telemetry` lists the events the run would have sent. It never starts the telemetry sender or update worker and suppresses update notices. |
+| `exec(bin, args, options?)` | Spawns `node <bin> …` without a TTY and with only `PATH`, `DO_NOT_TRACK=1`, and `NO_UPDATE_NOTIFIER=1` set, so tests send no telemetry and run no update checks. Options are `env`, `stdin`, `keepStdinOpen`, `kill: { signal, when?, afterMs? }`, and `timeoutMs`. `kill` sends the signal once stderr contains `when`, or after `afterMs`. |
 | `assertContract(result)` | Checks the output contract and returns the parsed result. stdout must be exactly one compact JSON object that matches the envelope schema, with `data` or `error` as its first key and no other keys besides `next`. The exit code must be `0` with `data` and `1` with `error`. stdout must have no ANSI codes, and stderr must have no JSON. |
 | `assertDefinitions(cli)` | Resolves every command and the globals, and fails with all definition errors at once. These include error codes missing from the registry, output schemas that are not an object or an array, schemas that cannot be converted to JSON Schema, a global without an `env` name, a global that uses a framework variable, and a command `env` variable that is also a global or a framework variable. It does not import handlers. |
 | `schemas(cli)` | Every command's `schema` output keyed by path, for snapshot tests. |
@@ -868,6 +933,50 @@ test('SIGTERM yields an interrupted result', async () => {
   assert.equal((assertContract(result).error as { code: string }).code, 'interrupted')
 })
 ```
+
+## Standalone executables and releases
+
+clipact avoids `process.getBuiltinModule()` so Bun's ahead-of-time trimmer can analyze built-in imports. Downstream CLIs can distribute standalone binaries alongside npm and Homebrew using the same `defineCli({ update })` config.
+
+### Build standalone executables with Bun
+
+**Bun 1.5 (recommended once stable).** `bun compile` compiles TypeScript and JavaScript ahead of time and preserves per-module paths inside `$bunfs`, so `skills: new URL('../skills/', import.meta.url)` works unmodified with `--asset ./skills` and leaves no temporary dotfiles:
+
+```sh
+bun compile --trim --trim-locales=en --no-compile-function-source \
+  --no-compile-autoload-dotenv --no-compile-autoload-bunfig \
+  --asset ./skills ./src/main.ts --outfile ./dist/acme
+```
+
+**Bun 1.4 fallback.** Use `bun build --compile --bytecode --format esm --no-compile-autoload-dotenv --no-compile-autoload-bunfig --asset ./skills ./src/main.ts --outfile ./dist/acme`. Two caveats apply on Bun 1.4:
+
+- The compiled entry runs at `file:///$bunfs/root/<cli>`, while `--asset ./skills` mounts at `/$bunfs/root/skills/`, so `../skills/` fails with `ENOENT`. Check `typeof Bun !== 'undefined' && Bun.embeddedFiles.length > 0` and pass `new URL('./skills/', import.meta.url)` in that case.
+- `--bytecode` requires `--format esm` (otherwise Bun defaults to CJS, rejects top-level `await`, and bakes the build machine's path into `import.meta.url`). Bun 1.4 also leaves `.*.bun-build` dotfiles in the working directory; remove them in your build script.
+
+### Multi-channel release pipeline order
+
+Run release steps in this order so update notices never point users at a version that is missing from a channel:
+
+1. **Build and upload binaries.** Cross-compile target executables (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, and optionally `windows-x64`), run smoke tests (`--version`, `doctor`, `skills install`), sign macOS binaries (ad-hoc at minimum for Apple Silicon; Developer ID signing and notarization for Gatekeeper), and upload the binaries plus `checksums.txt` to the package's GitHub Release.
+2. **Publish to npm.** Run `npm publish --provenance` or `pnpm publish --provenance`.
+3. **Update the Homebrew tap formula.** Commit the new version, release URLs, and SHA-256 checksums to `<org>/homebrew-tap`, and install completions from the compiled binary with `generate_completions_from_executable(bin/"acme", "completion")`.
+4. **Publish `latest.json` last.** Write a small static JSON manifest (for example to Cloudflare R2, Pages, or an API route) with `version` and per-platform `{ url, sha256 }` entries:
+
+```json
+{
+  "version": "1.2.0",
+  "platforms": {
+    "darwin-arm64": {
+      "url": "https://github.com/org/repo/releases/download/v1.2.0/acme-darwin-arm64",
+      "sha256": "<64-hex-sha256>"
+    }
+  }
+}
+```
+
+Serving a dedicated manifest avoids GitHub's 60 requests/hour unauthenticated API limit, avoids monorepo `/releases/latest` collisions across packages, and guarantees every channel is live before users see update notices.
+
+5. **Ship a `curl | sh` installer.** Detect OS and architecture, download the matching binary and `checksums.txt` (or `latest.json`), verify the SHA-256 checksum, and atomically move the executable into `~/.local/bin/<cli>`.
 
 ## Performance
 

@@ -63,6 +63,14 @@ import {
 } from './storage.ts'
 import type { ResolvedTelemetry } from './telemetry.run.ts'
 import { telemetryContexts, telemetryGroup } from './telemetry.ts'
+import type { UpdateCache } from './update.run.ts'
+import {
+  INTERNAL_UPDATE_CHECK_ENV,
+  updateContexts,
+  updateRuntimes,
+  upgradeCommand,
+  validateUpdateOptions,
+} from './update.ts'
 
 /** Signals that cancel the running command. */
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
@@ -93,6 +101,8 @@ export interface ExecuteOptions {
   strict?: boolean
   /** Receives each telemetry event instead of the sender, such as in tests. */
   telemetry?: (event: TelemetryEvent) => void
+  /** Enables background update checks and notices; `false` suppresses both (default `true`, `false` in `clipact/testing`). */
+  updateCheck?: boolean
 }
 
 /** A CLI created by {@link defineCli}. */
@@ -123,7 +133,20 @@ export function defineCli(definition: CliOptions): Cli {
   // An application's own `telemetry` command replaces the framework's, and events are still sent.
   const telemetryCommands =
     Boolean(definition.telemetry) && !defines('telemetry')
-  const errors = errorRegistry(definition.errors, Boolean(skills))
+  if (definition.update) {
+    validateUpdateOptions(definition.update)
+  }
+  const upgradeName =
+    definition.update && definition.update.command !== false
+      ? (definition.update.command ?? 'upgrade')
+      : undefined
+  const hasUpgradeCommand =
+    Boolean(upgradeName) && !defines(upgradeName as string)
+  const errors = errorRegistry(
+    definition.errors,
+    Boolean(skills),
+    hasUpgradeCommand
+  )
   const commands = [...definition.commands]
   const options: CliOptions = { ...definition, commands }
   const root: Group = {
@@ -137,6 +160,9 @@ export function defineCli(definition: CliOptions): Cli {
   }
   if (telemetryCommands) {
     commands.push(telemetryGroup(definition))
+  }
+  if (hasUpgradeCommand && definition.update && upgradeName) {
+    commands.push(upgradeCommand(definition, definition.update, upgradeName))
   }
   if (!defines('schema')) {
     commands.push(schemaCommand(options, root, errors))
@@ -203,6 +229,8 @@ export function defineCli(definition: CliOptions): Cli {
       envPrefix,
       storage: { status, variable, store: options.store },
       telemetryCommands,
+      upgradeCommandName: hasUpgradeCommand ? upgradeName : undefined,
+      updateCheckEnabled: executeOptions.updateCheck !== false,
       started,
     })
     const work = invocation.run()
@@ -227,6 +255,13 @@ export function defineCli(definition: CliOptions): Cli {
     errors,
     execute,
     async run(argv = process.argv) {
+      // Detached update-check self-worker runs before parsing or signal setup,
+      // staying invisible to --help, schema, and completion.
+      if (options.update && process.env[INTERNAL_UPDATE_CHECK_ENV] === '1') {
+        const { runUpdateWorker } = await import('./update.run.ts')
+        await runUpdateWorker(options, envPrefix, process.env)
+        return
+      }
       const controller = new AbortController()
       const onSignal = (signal: NodeJS.Signals) => controller.abort(signal)
       for (const signal of SIGNALS) {
@@ -294,6 +329,10 @@ interface InvocationState {
   storage: StorageAccess
   /** The framework's `telemetry` commands are installed. */
   telemetryCommands: boolean
+  /** Name of the framework's `upgrade` command when installed. */
+  upgradeCommandName: string | undefined
+  /** Whether background update checks and notices are allowed for this run. */
+  updateCheckEnabled: boolean
   /** `performance.now()` when the invocation started. */
   started: number
 }
@@ -307,6 +346,11 @@ class Invocation {
   #path: string[] | undefined
   /** Telemetry status, resolved on first use. */
   #telemetry: Promise<ResolvedTelemetry> | undefined
+  /** Cached `<dir>/update-check.json` read synchronously at startup when eligible. */
+  #updateCache: { loaded: boolean; value: UpdateCache | undefined } = {
+    loaded: false,
+    value: undefined,
+  }
   /** The group a routing error happened in, and whether its command was missing. */
   #routing: { group: Group; path: string[]; missing: boolean } | undefined
 
@@ -350,13 +394,17 @@ class Invocation {
       }
       // Built-ins print the same JSON in every mode, so they ignore mode
       // issues, and they never read globals. Nor do the framework's
-      // `telemetry` commands, so an invalid global never blocks an opt-out.
+      // `telemetry` or `upgrade` commands, so an invalid global never blocks
+      // an opt-out or an upgrade.
       let globals: ResolvedGlobals | undefined
       if (!isBuiltin(node)) {
         const issues = [...this.#state.modeIssues]
         const telemetry =
           this.#state.telemetryCommands && path[0] === 'telemetry'
-        if (cli.globals && !telemetry) {
+        const upgrade =
+          this.#state.upgradeCommandName !== undefined &&
+          path[0] === this.#state.upgradeCommandName
+        if (cli.globals && !telemetry && !upgrade) {
           globals = await resolveGlobals(
             resolveGlobalsSpec(cli.globals),
             this.#state.io.env
@@ -366,10 +414,12 @@ class Invocation {
         if (issues.length > 0) {
           throw invalidInput(issues)
         }
+        await this.#preloadUpdateCache(path)
       }
       const outcome = await this.#command(spec, routed.rest, globals)
       if (!isBuiltin(node)) {
         await this.#skillsNotice(path)
+        await this.#updateNotice(path)
       }
       return outcome
     } catch (error) {
@@ -503,11 +553,37 @@ class Invocation {
       telemetry: async () => ({ ...(await this.#resolveTelemetry()).status }),
       dir: (options) => contextDir(storage, options?.create !== false),
       storage: async () => ({ ...storage.status }),
+      update: async () => {
+        const run = await import('./update.run.ts')
+        if (!this.#updateCache.loaded) {
+          this.#updateCache = {
+            loaded: true,
+            value: run.readUpdateCacheSync(storage.status.dir),
+          }
+        }
+        return run.resolveUpdateStatus({
+          cli,
+          envPrefix: this.#state.envPrefix,
+          env: io.env,
+          mode,
+          stderrIsTTY: Boolean(io.stderr.isTTY),
+          dir: storage.status.dir,
+          cache: this.#updateCache.value,
+          cacheLoaded: true,
+          runtime: updateRuntimes.get(io),
+        })
+      },
     }
     telemetryContexts.set(context, {
       env: io.env,
       envPrefix: this.#state.envPrefix,
       dir: storage.status.dir,
+    })
+    updateContexts.set(context, {
+      env: io.env,
+      envPrefix: this.#state.envPrefix,
+      dir: storage.status.dir,
+      runtime: updateRuntimes.get(io),
     })
     bindStorage(context, storage)
     if (cli.globals && globals) {
@@ -604,7 +680,7 @@ class Invocation {
     return this.#telemetry
   }
 
-  /** After a human-mode command, suggests updating project skills installed by another version. */
+  /** After a human-mode command, suggests updating project or global skills installed by another version. */
   async #skillsNotice(path: string[]): Promise<void> {
     const { cli, mode, session } = this.#state
     if (
@@ -646,6 +722,99 @@ class Invocation {
       onSigint: () => controller.abort('SIGINT'),
       secret: options?.secret,
     })
+  }
+
+  /** Returns `true` when the routed command skips update checks and notices. */
+  #isUpdateExcluded(path: string[]): boolean {
+    const first = path[0]
+    if (!first) {
+      return true
+    }
+    if (first === 'schema' || first === 'completion') {
+      return true
+    }
+    const upgradeName =
+      this.#state.cli.update && this.#state.cli.update.command !== false
+        ? (this.#state.cli.update.command ?? 'upgrade')
+        : undefined
+    return upgradeName !== undefined && first === upgradeName
+  }
+
+  /**
+   * Synchronously reads `<dir>/update-check.json` on startup when the run is
+   * eligible for update notices, so commands never block on the network.
+   */
+  async #preloadUpdateCache(path: string[]): Promise<void> {
+    const { cli, io, mode, updateCheckEnabled, storage } = this.#state
+    if (
+      !cli.update ||
+      !updateCheckEnabled ||
+      mode.format !== 'human' ||
+      mode.agent ||
+      !io.stderr.isTTY ||
+      this.#isUpdateExcluded(path)
+    ) {
+      return
+    }
+    try {
+      const run = await import('./update.run.ts')
+      const suppression = run.checkUpdateSuppression({
+        env: io.env,
+        envPrefix: this.#state.envPrefix,
+        mode,
+        stderrIsTTY: Boolean(io.stderr.isTTY),
+        updateCheckEnabled,
+        excludedCommand: false,
+      })
+      if (suppression.suppressed) {
+        return
+      }
+      this.#updateCache = {
+        loaded: true,
+        value: run.readUpdateCacheSync(storage.status.dir),
+      }
+    } catch {
+      // A cache read never affects command execution.
+    }
+  }
+
+  /**
+   * After a human-mode command, prints a 1-line update notice on stderr when a
+   * newer cached release is known and spawns the detached refresh worker when
+   * the check interval has elapsed.
+   */
+  async #updateNotice(path: string[]): Promise<void> {
+    const { cli, envPrefix, io, mode, session, storage, updateCheckEnabled } =
+      this.#state
+    if (
+      !cli.update ||
+      !updateCheckEnabled ||
+      mode.format !== 'human' ||
+      mode.agent ||
+      !io.stderr.isTTY ||
+      this.#isUpdateExcluded(path)
+    ) {
+      return
+    }
+    try {
+      const run = await import('./update.run.ts')
+      await run.finishUpdateCheck({
+        cli,
+        envPrefix,
+        env: io.env,
+        mode,
+        stderrIsTTY: Boolean(io.stderr.isTTY),
+        dir: storage.status.dir,
+        session,
+        updateCheckEnabled,
+        excludedCommand: false,
+        cache: this.#updateCache.value,
+        cacheLoaded: this.#updateCache.loaded,
+        runtime: updateRuntimes.get(io),
+      })
+    } catch {
+      // An update notice never changes the outcome.
+    }
   }
   /** Requires confirmation from a human or `--yes` when the command asks for it. */
   async #confirm(
