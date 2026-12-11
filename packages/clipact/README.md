@@ -721,7 +721,7 @@ This adds a `skills` group. Help, `schema`, and completions list it like any oth
 
 Each installed directory gets a `.clipact.json` manifest with the CLI name, the version, and a SHA-256 hash of every file. Files keep their permission bits, so shipped scripts stay executable.
 
-`install` checks every directory before it writes to any. It returns `skill_conflict`, with a `by: "user"` step to rerun with `--force`, when a directory has any of these problems:
+`install` checks every directory before it writes to any. It returns `skill_conflict`, with a `by: "user"` approval step followed by a `by: "agent"` step to rerun with `--force`, when a directory has any of these problems:
 
 - It has edited files.
 - It has a local file that the new version would overwrite.

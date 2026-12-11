@@ -1189,19 +1189,25 @@ async function refreshGlobalSkills(params: {
         })
       }
       const hasNonSymlink = conflicts.some((copy) => copy.status !== 'symlink')
-      next.push(
-        hasNonSymlink
-          ? {
-              by: 'user',
-              command: `${cli.name} skills install --scope global --target ${target} --force`,
-              description: `Resolve skipped global "${target}" skill copies (edited or unmanaged)`,
-            }
-          : {
-              by: 'user',
-              command: `${cli.name} skills status --scope global`,
-              description: `Inspect symlinked global "${target}" skill copies`,
-            }
-      )
+      if (hasNonSymlink) {
+        next.push(
+          {
+            by: 'user',
+            description: `Approve replacing skipped global "${target}" skill copies (edited or unmanaged), discarding local changes`,
+          },
+          {
+            by: 'agent',
+            command: `${cli.name} skills install --scope global --target ${target} --force`,
+            description: 'Run after the user agrees',
+          }
+        )
+      } else {
+        next.push({
+          by: 'agent',
+          command: `${cli.name} skills status --scope global`,
+          description: `Inspect symlinked global "${target}" skill copies`,
+        })
+      }
       continue
     }
 

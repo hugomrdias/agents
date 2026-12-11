@@ -399,7 +399,7 @@ export function completionCommand(
       ],
       next: [
         {
-          by: 'user',
+          by: 'agent',
           command: `${cli.name} completion --help`,
           description: 'Show how to install completions',
         },

@@ -1486,14 +1486,23 @@ describe('skill refresh on upgrade', () => {
       await readFile(join(home, '.claude/skills/acme/SKILL.md'), 'utf8'),
       'user edit\n'
     )
-    assert.ok(
-      (contract2.next as { by: string; command?: string }[]).some(
-        (step) =>
-          step.by === 'user' &&
-          step.command ===
-            'acme skills install --scope global --target claude --force'
-      )
-    )
+    assert.deepEqual(contract2.next, [
+      {
+        by: 'user',
+        description:
+          'Approve replacing skipped global "claude" skill copies (edited or unmanaged), discarding local changes',
+      },
+      {
+        by: 'agent',
+        command: 'acme skills install --scope global --target claude --force',
+        description: 'Run after the user agrees',
+      },
+      {
+        by: 'agent',
+        command: 'acme skills install',
+        description: 'Update the stale project skills in this directory',
+      },
+    ])
 
     // Case 3: unmanaged and symlinked global copies are skipped without failing.
     const home2 = join(root, 'home2')
@@ -1533,6 +1542,28 @@ describe('skill refresh on upgrade', () => {
         path: join(home2, '.claude/skills/acme'),
         action: 'skipped',
         reason: 'symlink',
+      },
+    ])
+    assert.deepEqual(contract3.next, [
+      {
+        by: 'user',
+        description:
+          'Approve replacing skipped global "agents" skill copies (edited or unmanaged), discarding local changes',
+      },
+      {
+        by: 'agent',
+        command: 'acme skills install --scope global --target agents --force',
+        description: 'Run after the user agrees',
+      },
+      {
+        by: 'agent',
+        command: 'acme skills status --scope global',
+        description: 'Inspect symlinked global "claude" skill copies',
+      },
+      {
+        by: 'agent',
+        command: 'acme skills install',
+        description: 'Update the stale project skills in this directory',
       },
     ])
   })

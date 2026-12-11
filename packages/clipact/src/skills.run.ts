@@ -518,21 +518,28 @@ export function install(
         next.push(
           {
             by: 'user',
-            description: `Copy the skills by hand from ${source}, or replace the linked directory with a real one; install never writes outside the ${base}`,
+            description: `Copy the skills by hand from ${source}, replace the linked directory with a real one (install never writes outside the ${base}), or approve installing into the ${other} scope instead`,
           },
           {
-            by: 'user',
+            by: 'agent',
             command: installCommand(cli, other, targets),
-            description: `Install into the ${other} scope instead`,
+            description: `Install into the ${other} scope after the user agrees`,
           }
         )
       }
       if (conflicts.some((conflict) => conflict.reason !== 'symlink')) {
-        next.push({
-          by: 'user',
-          command: `${installCommand(cli, scope, targets)} --force`,
-          description: 'Replace them, discarding local changes',
-        })
+        next.push(
+          {
+            by: 'user',
+            description:
+              'Approve replacing these skill directories, discarding local changes',
+          },
+          {
+            by: 'agent',
+            command: `${installCommand(cli, scope, targets)} --force`,
+            description: 'Run after the user agrees',
+          }
+        )
       }
       const paths = conflicts.map((conflict) => conflict.path).join(', ')
       const resolved = outside
