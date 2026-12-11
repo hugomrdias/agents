@@ -33,6 +33,7 @@ import {
   type OutputStream,
   type UpdateOptions,
 } from '../src/index.ts'
+import { Session } from '../src/session.ts'
 import { defaultDir } from '../src/storage.ts'
 import {
   assertContract,
@@ -44,11 +45,14 @@ import {
 import {
   buildExecSpawn,
   checkUpdateSuppression,
+  type DetectedInstall,
   detectInstallMethod,
+  finishUpdateCheck,
   formatUpdateNotice,
   needsWindowsBatchShell,
   readUpdateCacheSync,
   replaceStandaloneBinary,
+  resolveUpdateStatus,
   runUpdateWorker,
   shouldRefresh,
   spawnUpdateWorker,
@@ -182,6 +186,20 @@ async function startServer(
 /** Computes SHA-256 hex digest of a buffer or string. */
 const sha256 = (data: Buffer | string) =>
   createHash('sha256').update(data).digest('hex')
+
+/** Temporarily overrides `process.argv[1]` for the duration of `fn`. */
+async function withArgv1<T>(
+  argv1: string,
+  fn: () => T | Promise<T>
+): Promise<T> {
+  const original = process.argv[1]
+  process.argv[1] = argv1
+  try {
+    return await fn()
+  } finally {
+    process.argv[1] = original
+  }
+}
 
 let root = ''
 let home = ''
@@ -711,6 +729,22 @@ describe('update cache, throttle, lockfile, and worker', () => {
     }
     assert.equal(cache?.latestVersion, '3.1.0')
   })
+
+  test('spawnUpdateWorker honors explicit argv1: undefined without falling back to process.argv[1]', () => {
+    let envRead = false
+    const probeEnv: Env = {
+      get PROBE() {
+        envRead = true
+        return '1'
+      },
+    }
+    spawnUpdateWorker(
+      probeEnv,
+      { installMethod: 'npm', packageManager: 'npm', isCompiled: false },
+      { execPath: process.execPath, argv1: undefined }
+    )
+    assert.equal(envRead, false)
+  })
 })
 
 describe('update notices, suppression rules, ctx.update(), and clipact/testing isolation', () => {
@@ -972,6 +1006,254 @@ describe('update notices, suppression rules, ctx.update(), and clipact/testing i
     assert.equal(plainData.version, '1.2.3')
     assert.equal(plainData.installMethod, 'npm')
     assert.equal(plainData.notifierDisabled, true)
+  })
+
+  test('resolveUpdateStatus, ctx.update(), and finishUpdateCheck honor process.argv[1] when runtime is omitted', async () => {
+    const cli = makeCli({
+      npm: 'acme',
+      homebrew: 'acme/tap/acme',
+      manifestUrl: 'https://example.com/latest.json',
+      intervalMs: 24 * 60 * 60 * 1000,
+    })
+    const freshAt = new Date().toISOString()
+    await writeUpdateCacheAtomic(configDir(), {
+      latestVersion: '2.0.0',
+      lastAttemptedAt: freshAt,
+      lastSuccessfulAt: freshAt,
+    })
+
+    const cases = [
+      {
+        name: 'pnpm dlx ephemeral',
+        argv1:
+          '/Users/alice/Library/Caches/pnpm/dlx/xyz/node_modules/.bin/acme',
+        installMethod: 'ephemeral',
+        packageManager: 'pnpm',
+        noticeCommand: 'run "pnpm dlx acme@latest" for the latest version.',
+      },
+      {
+        name: 'npx ephemeral',
+        argv1: '/Users/alice/.npm/_npx/abc123/node_modules/.bin/acme',
+        installMethod: 'ephemeral',
+        packageManager: 'npm',
+        noticeCommand: 'run "npx acme@latest" for the latest version.',
+      },
+      {
+        name: 'local node_modules',
+        argv1: join(project, 'node_modules/.bin/acme'),
+        installMethod: 'npm',
+        packageManager: 'npm',
+        noticeCommand: 'run "npm install acme@latest" to update.',
+      },
+      {
+        name: 'global pnpm without user agent',
+        argv1:
+          '/Users/alice/.local/share/pnpm/global/5/node_modules/acme/bin.js',
+        installMethod: 'npm',
+        packageManager: 'pnpm',
+        noticeCommand: 'run "pnpm add --global acme@latest" to update.',
+      },
+      {
+        name: 'global yarn without user agent',
+        argv1: '/Users/alice/.yarn/global/node_modules/acme/bin.js',
+        installMethod: 'npm',
+        packageManager: 'yarn',
+        noticeCommand: 'run "yarn global add acme@latest" to update.',
+      },
+    ] as const
+
+    for (const testCase of cases) {
+      await withArgv1(testCase.argv1, async () => {
+        // Direct resolveUpdateStatus with runtime omitted.
+        const status = resolveUpdateStatus({
+          cli: cli.options,
+          envPrefix: 'ACME',
+          env,
+          mode: { format: 'json', agent: false, interactive: false },
+          stderrIsTTY: false,
+          dir: configDir(),
+        })
+        assert.equal(
+          status.installMethod,
+          testCase.installMethod,
+          testCase.name
+        )
+        assert.equal(
+          status.packageManager,
+          testCase.packageManager,
+          testCase.name
+        )
+
+        // End-to-end ctx.update() with runtime omitted.
+        const doctorRes = await executeCli(cli, ['doctor', '--json'], {
+          env,
+          stdoutTTY: false,
+          stderrTTY: false,
+        })
+        const doctorData = assertContract(doctorRes).data as Record<
+          string,
+          unknown
+        >
+        assert.equal(
+          doctorData.installMethod,
+          testCase.installMethod,
+          testCase.name
+        )
+        assert.equal(
+          doctorData.packageManager,
+          testCase.packageManager,
+          testCase.name
+        )
+
+        // End-to-end finishUpdateCheck stderr notice with runtime omitted.
+        const noticeRes = await executeCli(cli, ['artifacts', 'ls'], {
+          env,
+          stdoutTTY: true,
+          stderrTTY: true,
+        })
+        assert.equal(noticeRes.exitCode, 0, testCase.name)
+        assert.ok(
+          noticeRes.stderr.includes(testCase.noticeCommand),
+          `${testCase.name}: expected stderr to include ${testCase.noticeCommand}, got: ${noticeRes.stderr}`
+        )
+
+        // Direct finishUpdateCheck with a partial runtime (no argv1 key).
+        const stderr = new CaptureStream(true)
+        const io: Io = {
+          env,
+          stdin: Object.assign(Readable.from([]), { isTTY: true }),
+          stdout: new CaptureStream(true),
+          stderr,
+        }
+        const mode = {
+          format: 'human',
+          agent: false,
+          interactive: true,
+        } as const
+        const session = new Session(cli.options, io, mode, false)
+        let spawnedInstall: DetectedInstall | undefined
+        await finishUpdateCheck({
+          cli: cli.options,
+          envPrefix: 'ACME',
+          env,
+          mode,
+          stderrIsTTY: true,
+          dir: configDir(),
+          session,
+          updateCheckEnabled: true,
+          excludedCommand: false,
+          cache: {
+            latestVersion: '2.0.0',
+            lastAttemptedAt: '2026-01-01T00:00:00.000Z',
+          },
+          cacheLoaded: true,
+          runtime: {
+            spawnWorker: (_workerEnv, install) => {
+              spawnedInstall = install
+            },
+          },
+        })
+        assert.ok(
+          stderr.text.includes(testCase.noticeCommand),
+          `${testCase.name}: expected finishUpdateCheck stderr to include ${testCase.noticeCommand}, got: ${stderr.text}`
+        )
+        assert.equal(
+          spawnedInstall?.installMethod,
+          testCase.installMethod,
+          testCase.name
+        )
+        assert.equal(
+          spawnedInstall?.packageManager,
+          testCase.packageManager,
+          testCase.name
+        )
+      })
+    }
+  })
+
+  test('resolveUpdateStatus, finishUpdateCheck, and upgrade honor explicit argv1: undefined over process.argv[1]', async () => {
+    const cli = makeCli({
+      npm: 'acme',
+      homebrew: 'acme/tap/acme',
+      manifestUrl: 'https://example.com/latest.json',
+      intervalMs: 60_000,
+    })
+    await writeUpdateCacheAtomic(configDir(), {
+      latestVersion: '2.0.0',
+      lastAttemptedAt: '2026-01-01T00:00:00.000Z',
+      lastSuccessfulAt: '2026-01-01T00:00:00.000Z',
+    })
+
+    // Even when process.argv[1] looks like a pnpm dlx run, an explicit
+    // `argv1: undefined` on runtime must keep compiled detection intact.
+    await withArgv1(
+      '/Users/alice/Library/Caches/pnpm/dlx/xyz/node_modules/.bin/acme',
+      async () => {
+        const status = resolveUpdateStatus({
+          cli: cli.options,
+          envPrefix: 'ACME',
+          env,
+          mode: { format: 'json', agent: false, interactive: false },
+          stderrIsTTY: false,
+          dir: configDir(),
+          runtime: {
+            execPath: '/usr/local/bin/acme',
+            argv1: undefined,
+            realpathSync: () => '/usr/local/Cellar/acme/1.2.3/bin/acme',
+          },
+        })
+        assert.equal(status.installMethod, 'homebrew')
+        assert.equal(status.packageManager, undefined)
+
+        let spawnedInstall: DetectedInstall | undefined
+        const noticeRes = await executeCli(cli, ['artifacts', 'ls'], {
+          env,
+          stdoutTTY: true,
+          stderrTTY: true,
+          runtime: {
+            execPath: '/Users/alice/.local/bin/acme',
+            argv1: undefined,
+            realpathSync: (p) => p,
+            spawnWorker: (_workerEnv, install) => {
+              spawnedInstall = install
+            },
+          },
+        })
+        assert.match(
+          noticeRes.stderr,
+          /acme: update available \(1\.2\.3 -> 2\.0\.0\); run "acme upgrade" to update\./
+        )
+        assert.deepEqual(spawnedInstall, {
+          installMethod: 'standalone',
+          isCompiled: true,
+        })
+
+        const upgradeRes = await executeCli(
+          cli,
+          ['upgrade', '--dry-run', '--json'],
+          {
+            env,
+            stdoutTTY: false,
+            stderrTTY: false,
+            runtime: {
+              execPath: '/usr/local/bin/acme',
+              argv1: undefined,
+              realpathSync: () => '/usr/local/Cellar/acme/1.2.3/bin/acme',
+              fetch: () =>
+                Promise.resolve(
+                  new Response(JSON.stringify({ version: '2.0.0' }))
+                ),
+            },
+          }
+        )
+        assert.equal(upgradeRes.exitCode, 0)
+        assert.equal(
+          (assertContract(upgradeRes).data as { installMethod: string })
+            .installMethod,
+          'homebrew'
+        )
+      }
+    )
   })
 })
 
