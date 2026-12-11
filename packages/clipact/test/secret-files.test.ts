@@ -233,6 +233,23 @@ describe('secretFiles', () => {
       (assertContract(utf8).data as { grant: string }).grant,
       'token-é-🔑'
     )
+
+    const onTty = await invoke(
+      cli,
+      ['grants', 'require', '--grant-file', '-', '--json'],
+      { tty: true, stdin: openStdin() }
+    )
+    assert.deepEqual(
+      (assertContract(onTty).error as { details: unknown[] }).details,
+      [
+        {
+          path: 'grant',
+          source: 'flag',
+          message:
+            '--grant-file - cannot read from a terminal; pipe stdin or pass a file path',
+        },
+      ]
+    )
   })
 
   test('supports file-only secrets without an env mapping and optional secrets', async () => {

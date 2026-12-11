@@ -557,6 +557,14 @@ async function applySecretFiles(
       })
       continue
     }
+    if (location === '-' && io.stdin.isTTY) {
+      issues.push({
+        path: field.name,
+        source: 'flag',
+        message: `--${field.secretFileFlag} - cannot read from a terminal; pipe stdin or pass a file path`,
+      })
+      continue
+    }
     let raw: string
     try {
       if (location === '-') {
@@ -666,8 +674,9 @@ const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/
 
 /**
  * Rejects control characters (such as ANSI escapes or NUL) in values from
- * flags, positionals, and environment variables, a common sign of a
- * garbled command line. `--input` JSON is exempt; it can encode any text.
+ * flags, positionals, secret files or stdin, and environment variables, a
+ * common sign of a garbled command line or wrong file. `--input` JSON is
+ * exempt; it can encode any text.
  */
 function rejectControlCharacters({ values, sources, issues }: Collected): void {
   for (const [name, source] of Object.entries(sources)) {

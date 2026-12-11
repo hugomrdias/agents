@@ -347,7 +347,7 @@ clipact handles a secret field this way:
 
 - As a regular value flag (`--grant`) or an `--input` key, it is `invalid_input`.
 - When listed in `secretFiles`, clipact generates `--<field>-file <file|->` (for example, `--grant-file "$secret_file"` or `--grant-file -` for stdin). A secret listed in `secretFiles` does not need an `env` mapping unless the command also accepts an environment variable.
-- Reading a secret from a file or stdin trims a single trailing newline (`\r?\n`), rejects empty values, respects `ctx.signal`, and enforces the single-stdin rule against `--input -`, `-` positional arguments, and other `--<field>-file -` flags.
+- Reading a secret from a file or stdin trims a single trailing newline (`\r?\n`), rejects empty values, rejects `--<field>-file -` when stdin is a terminal (to avoid echoing secrets to the screen), respects `ctx.signal`, and enforces the single-stdin rule against `--input -`, `-` positional arguments, and other `--<field>-file -` flags.
 - Passing a secret through more than one source (such as both `--grant-file` and a non-empty `ACME_GRANT`, or repeating `--grant-file`) is `invalid_input`.
 - `--debug` shows `<redacted>` for its value and reports the source as `env:NAME`, `file:<path>`, or `stdin`.
 - Help lists `env`-backed secrets under **Environment** and `secretFiles` flags under **Flags**.
