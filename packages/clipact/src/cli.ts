@@ -420,6 +420,7 @@ class Invocation {
       if (!isBuiltin(node)) {
         await this.#skillsNotice(path)
         await this.#updateNotice(path)
+        await this.#cleanupStandaloneBackup(path)
       }
       return outcome
     } catch (error) {
@@ -826,6 +827,29 @@ class Invocation {
       // An update notice never changes the outcome.
     }
   }
+
+  /**
+   * Best-effort removal of a stale `.old` backup left beside a Windows
+   * standalone executable after an earlier in-place upgrade.
+   */
+  async #cleanupStandaloneBackup(path: string[]): Promise<void> {
+    const { cli, io } = this.#state
+    if (!cli.update || this.#isUpgradeCommand(path)) {
+      return
+    }
+    const runtime = updateRuntimes.get(io)
+    const platform = runtime?.platform ?? process.platform
+    if (platform !== 'win32') {
+      return
+    }
+    try {
+      const run = await import('./update.run.ts')
+      await run.cleanupStaleStandaloneBackup(io.env, runtime)
+    } catch {
+      // Stale backup cleanup never affects command execution.
+    }
+  }
+
   /** Requires confirmation from a human or `--yes` when the command asks for it. */
   async #confirm(
     command: AnyCommand,

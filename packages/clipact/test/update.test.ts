@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -45,6 +46,8 @@ import {
 import {
   buildExecSpawn,
   checkUpdateSuppression,
+  cleanupStaleStandaloneBackup,
+  cleanupStandaloneBackup,
   type DetectedInstall,
   detectInstallMethod,
   finishUpdateCheck,
@@ -56,6 +59,7 @@ import {
   runUpdateWorker,
   shouldRefresh,
   spawnUpdateWorker,
+  standaloneBackupPath,
   type UpdateRuntime,
   withUpdateLock,
   writeUpdateCacheAtomic,
@@ -1523,7 +1527,9 @@ describe('upgrade command across install methods', () => {
       path: fakeBin,
     })
     assert.equal(await readFile(fakeBin, 'utf8'), '#!/bin/sh\necho v2\n')
-    assert.equal((await stat(fakeBin)).mode & 0o100, 0o100)
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(fakeBin)).mode & 0o100, 0o100)
+    }
     assert.deepEqual(await readdir(binDir), ['acme'])
     assert.equal(readUpdateCacheSync(configDir())?.latestVersion, '2.0.0')
 
@@ -1539,38 +1545,6 @@ describe('upgrade command across install methods', () => {
       'invalid_input'
     )
 
-    // Windows in-place swap returns upgrade_unsupported with manual download step.
-    const winRes = await executeCli(cli, ['upgrade', '--json'], {
-      env,
-      stdoutTTY: false,
-      stderrTTY: false,
-      runtime: {
-        ...runtime,
-        platform: 'win32',
-        arch: 'x64',
-        fetch: () =>
-          Promise.resolve(
-            new Response(
-              JSON.stringify({
-                version: '2.0.0',
-                platforms: {
-                  'windows-x64': {
-                    url: 'https://example.com/acme-win.exe',
-                    sha256: validSha,
-                  },
-                },
-              })
-            )
-          ),
-      },
-    })
-    const winJson = assertContract(winRes)
-    assert.equal(
-      (winJson.error as { code: string }).code,
-      'upgrade_unsupported'
-    )
-    assert.equal((winJson.next as { by: string }[])[0]?.by, 'user')
-
     // Direct test of replaceStandaloneBinary rejecting invalid sha256 format.
     await assert.rejects(
       () =>
@@ -1580,6 +1554,414 @@ describe('upgrade command across install methods', () => {
         }),
       /Invalid SHA-256 checksum/
     )
+  })
+
+  test('windows standalone replaces binary via rename-aside, removes stale .old, and cleans up after swap', async () => {
+    const binDir = join(root, 'win-bin')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme.exe')
+    const backupBin = standaloneBackupPath(fakeBin)
+    await writeFile(fakeBin, 'v1-exe')
+    await writeFile(backupBin, 'stale-v0-exe')
+
+    const v2Bytes = Buffer.from('v2-exe-binary')
+    const validSha = sha256(v2Bytes)
+    const ops: string[] = []
+
+    const cli = makeCli({ manifestUrl: 'https://example.com/latest.json' })
+    const makeWinFetch =
+      (checksum = validSha): typeof globalThis.fetch =>
+      (input) => {
+        const url = String(input)
+        if (url.endsWith('latest.json')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                version: '2.0.0',
+                platforms: {
+                  'windows-x64': {
+                    url: 'https://example.com/acme-win.exe',
+                    sha256: checksum,
+                  },
+                },
+              })
+            )
+          )
+        }
+        return Promise.resolve(new Response(v2Bytes))
+      }
+
+    // Checksum mismatch on Windows leaves the existing binary and stale backup untouched.
+    const mismatch = await executeCli(cli, ['upgrade', '--json'], {
+      env,
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        execPath: fakeBin,
+        argv1: 'B:/~BUN/root/acme.exe',
+        platform: 'win32',
+        arch: 'x64',
+        fetch: makeWinFetch('0'.repeat(64)),
+      },
+    })
+    assert.equal(
+      (assertContract(mismatch).error as { code: string }).code,
+      'checksum_mismatch'
+    )
+    assert.equal(await readFile(fakeBin, 'utf8'), 'v1-exe')
+    assert.equal(await readFile(backupBin, 'utf8'), 'stale-v0-exe')
+
+    // Valid Windows upgrade writes temp, removes stale .old, renames target -> .old,
+    // renames temp -> target, and best-effort removes .old.
+    const res = await executeCli(cli, ['upgrade', '--json'], {
+      env,
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        execPath: fakeBin,
+        argv1: 'B:/~BUN/root/acme.exe',
+        platform: 'win32',
+        arch: 'x64',
+        fetch: makeWinFetch(),
+        fs: {
+          writeFile: async (path, data, options) => {
+            ops.push(`write:${path.endsWith('.tmp') ? 'tmp' : path}`)
+            await writeFile(path, data, options)
+          },
+          rename: async (oldPath, newPath) => {
+            const label = (p: string) =>
+              p === fakeBin
+                ? 'target'
+                : p === backupBin
+                  ? 'backup'
+                  : p.endsWith('.tmp')
+                    ? 'tmp'
+                    : p
+            ops.push(`rename:${label(oldPath)}->${label(newPath)}`)
+            await rename(oldPath, newPath)
+          },
+          rm: async (path, options) => {
+            const label =
+              path === backupBin
+                ? 'backup'
+                : path.endsWith('.tmp')
+                  ? 'tmp'
+                  : path
+            ops.push(`rm:${label}`)
+            await rm(path, options)
+          },
+        },
+      },
+    })
+    assert.equal(res.exitCode, 0)
+    assert.deepEqual(assertContract(res).data, {
+      status: 'upgraded',
+      installMethod: 'standalone',
+      currentVersion: '1.2.3',
+      targetVersion: '2.0.0',
+      path: fakeBin,
+    })
+    assert.equal(await readFile(fakeBin, 'utf8'), 'v2-exe-binary')
+    assert.deepEqual(await readdir(binDir), ['acme.exe'])
+    assert.deepEqual(ops, [
+      'write:tmp',
+      'rm:backup',
+      'rename:target->backup',
+      'rename:tmp->target',
+      'rm:backup',
+    ])
+    assert.equal(readUpdateCacheSync(configDir())?.latestVersion, '2.0.0')
+  })
+
+  test('windows standalone ignores EBUSY/EPERM/EACCES when post-swap .old is still locked', async () => {
+    for (const code of ['EBUSY', 'EPERM', 'EACCES'] as const) {
+      const binDir = join(root, `win-locked-${code}`)
+      await mkdir(binDir, { recursive: true })
+      const fakeBin = join(binDir, 'acme.exe')
+      const backupBin = standaloneBackupPath(fakeBin)
+      await writeFile(fakeBin, 'v1-exe')
+
+      const v2Bytes = Buffer.from(`v2-exe-${code}`)
+      const validSha = sha256(v2Bytes)
+      let rmBackupAttempts = 0
+
+      await replaceStandaloneBinary({
+        asset: { url: 'https://example.com/acme.exe', sha256: validSha },
+        targetPath: fakeBin,
+        platform: 'win32',
+        fetch: () => Promise.resolve(new Response(v2Bytes)),
+        fs: {
+          rm: async (path, options) => {
+            if (path === backupBin) {
+              rmBackupAttempts++
+              if (rmBackupAttempts === 2) {
+                const err = new Error(
+                  `${code}: resource busy`
+                ) as NodeJS.ErrnoException
+                err.code = code
+                throw err
+              }
+            }
+            await rm(path, options)
+          },
+        },
+      })
+
+      assert.equal(await readFile(fakeBin, 'utf8'), `v2-exe-${code}`)
+      assert.equal(await readFile(backupBin, 'utf8'), 'v1-exe')
+      assert.deepEqual((await readdir(binDir)).sort(), [
+        'acme.exe',
+        'acme.exe.old',
+      ])
+    }
+  })
+
+  test('windows standalone rolls back to .old on move failure and reports double-failure clearly', async () => {
+    const binDir = join(root, 'win-rollback')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme.exe')
+    const backupBin = standaloneBackupPath(fakeBin)
+    await writeFile(fakeBin, 'v1-exe')
+
+    const v2Bytes = Buffer.from('v2-exe')
+    const validSha = sha256(v2Bytes)
+
+    // Fail moving tmp -> target after target -> backup succeeded: must roll back.
+    await assert.rejects(
+      () =>
+        replaceStandaloneBinary({
+          asset: { url: 'https://example.com/acme.exe', sha256: validSha },
+          targetPath: fakeBin,
+          platform: 'win32',
+          fetch: () => Promise.resolve(new Response(v2Bytes)),
+          fs: {
+            rename: async (oldPath, newPath) => {
+              if (oldPath.endsWith('.tmp') && newPath === fakeBin) {
+                const err = new Error(
+                  'EACCES: permission denied'
+                ) as NodeJS.ErrnoException
+                err.code = 'EACCES'
+                throw err
+              }
+              await rename(oldPath, newPath)
+            },
+          },
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed' &&
+        /Could not replace/.test(error.message) &&
+        !/Rollback from/.test(error.message)
+    )
+    assert.equal(await readFile(fakeBin, 'utf8'), 'v1-exe')
+    assert.deepEqual(await readdir(binDir), ['acme.exe'])
+
+    // If rollback also fails, error mentions the backup path and tmp is still cleaned up.
+    await assert.rejects(
+      () =>
+        replaceStandaloneBinary({
+          asset: { url: 'https://example.com/acme.exe', sha256: validSha },
+          targetPath: fakeBin,
+          platform: 'win32',
+          fetch: () => Promise.resolve(new Response(v2Bytes)),
+          fs: {
+            rename: async (oldPath, newPath) => {
+              if (oldPath.endsWith('.tmp') && newPath === fakeBin) {
+                throw new Error('move failed')
+              }
+              if (oldPath === backupBin && newPath === fakeBin) {
+                throw new Error('rollback blocked')
+              }
+              await rename(oldPath, newPath)
+            },
+          },
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed' &&
+        error.message.includes(`Rollback from ${backupBin} also failed`)
+    )
+    assert.equal(await readFile(backupBin, 'utf8'), 'v1-exe')
+    assert.deepEqual(await readdir(binDir), ['acme.exe.old'])
+
+    // Restore fakeBin and test failure removing a locked stale .old BEFORE moving targetPath.
+    await rename(backupBin, fakeBin)
+    await writeFile(backupBin, 'locked-v0')
+    await assert.rejects(
+      () =>
+        replaceStandaloneBinary({
+          asset: { url: 'https://example.com/acme.exe', sha256: validSha },
+          targetPath: fakeBin,
+          platform: 'win32',
+          fetch: () => Promise.resolve(new Response(v2Bytes)),
+          fs: {
+            rm: async (path, options) => {
+              if (path === backupBin) {
+                const err = new Error(
+                  'EBUSY: stale backup locked'
+                ) as NodeJS.ErrnoException
+                err.code = 'EBUSY'
+                throw err
+              }
+              await rm(path, options)
+            },
+          },
+        }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        (error as { code: string }).code === 'upgrade_failed'
+    )
+    // Original binary and locked backup stay intact, temp file cleaned up.
+    assert.equal(await readFile(fakeBin, 'utf8'), 'v1-exe')
+    assert.equal(await readFile(backupBin, 'utf8'), 'locked-v0')
+    assert.deepEqual((await readdir(binDir)).sort(), [
+      'acme.exe',
+      'acme.exe.old',
+    ])
+  })
+
+  test('cleans up stale Windows .old backup on subsequent runs, up-to-date upgrades, and worker runs without touching non-standalone installs', async () => {
+    const binDir = join(root, 'win-cleanup')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme.exe')
+    const backupBin = standaloneBackupPath(fakeBin)
+    await writeFile(fakeBin, 'v2-exe')
+    await writeFile(backupBin, 'v1-exe')
+
+    // Direct helper handles lock errors without throwing and returns true when absent.
+    const lockedResult = await cleanupStandaloneBackup(fakeBin, {
+      fs: {
+        rm: () => {
+          const err = new Error('EPERM: locked') as NodeJS.ErrnoException
+          err.code = 'EPERM'
+          return Promise.reject(err)
+        },
+      },
+    })
+    assert.equal(lockedResult, false)
+    assert.equal(await readFile(backupBin, 'utf8'), 'v1-exe')
+
+    // Non-Windows platforms and non-standalone Windows installs never remove .old.
+    assert.equal(
+      await cleanupStaleStandaloneBackup(env, {
+        execPath: fakeBin,
+        argv1: '/$bunfs/root/acme',
+        platform: 'linux',
+      }),
+      false
+    )
+    assert.equal(await readFile(backupBin, 'utf8'), 'v1-exe')
+
+    const nodeDir = join(root, 'win-node')
+    await mkdir(nodeDir, { recursive: true })
+    const fakeNode = join(nodeDir, 'node.exe')
+    const fakeNodeOld = standaloneBackupPath(fakeNode)
+    await writeFile(fakeNode, 'node')
+    await writeFile(fakeNodeOld, 'node-old')
+    assert.equal(
+      await cleanupStaleStandaloneBackup(env, {
+        execPath: fakeNode,
+        argv1:
+          'C:\\Users\\alice\\AppData\\Roaming\\npm\\node_modules\\acme\\bin\\acme.js',
+        platform: 'win32',
+        realpathSync: (p) => p,
+      }),
+      false
+    )
+    assert.equal(await readFile(fakeNodeOld, 'utf8'), 'node-old')
+
+    // Subsequent regular command (even in machine --json mode!) cleans up stale .old.
+    const cli = makeCli({ manifestUrl: 'https://example.com/latest.json' })
+    const runRes = await executeCli(cli, ['doctor', '--json'], {
+      env,
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        execPath: fakeBin,
+        argv1: 'B:/~BUN/root/acme.exe',
+        platform: 'win32',
+      },
+    })
+    assert.equal(runRes.exitCode, 0)
+    assertContract(runRes)
+    assert.deepEqual(await readdir(binDir), ['acme.exe'])
+
+    // Subsequent command still succeeds cleanly when .old is still locked.
+    await writeFile(backupBin, 'v1-still-locked')
+    const lockedRun = await executeCli(cli, ['doctor', '--json'], {
+      env,
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        execPath: fakeBin,
+        argv1: 'B:/~BUN/root/acme.exe',
+        platform: 'win32',
+        fs: {
+          rm: () => {
+            const err = new Error('EBUSY') as NodeJS.ErrnoException
+            err.code = 'EBUSY'
+            return Promise.reject(err)
+          },
+        },
+      },
+    })
+    assert.equal(lockedRun.exitCode, 0)
+    assertContract(lockedRun)
+    assert.equal(await readFile(backupBin, 'utf8'), 'v1-still-locked')
+
+    // `upgrade --dry-run` does not delete .old, whereas non-dry-run up-to-date `upgrade` does.
+    const upToDateFetch: typeof globalThis.fetch = () =>
+      Promise.resolve(
+        new Response(JSON.stringify({ version: '1.2.3', platforms: {} }))
+      )
+    const dryUpToDate = await executeCli(
+      cli,
+      ['upgrade', '--dry-run', '--json'],
+      {
+        env,
+        stdoutTTY: false,
+        stderrTTY: false,
+        runtime: {
+          execPath: fakeBin,
+          argv1: 'B:/~BUN/root/acme.exe',
+          platform: 'win32',
+          fetch: upToDateFetch,
+        },
+      }
+    )
+    assert.equal(dryUpToDate.exitCode, 0)
+    assert.equal(await readFile(backupBin, 'utf8'), 'v1-still-locked')
+
+    const upToDate = await executeCli(cli, ['upgrade', '--json'], {
+      env,
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        execPath: fakeBin,
+        argv1: 'B:/~BUN/root/acme.exe',
+        platform: 'win32',
+        fetch: upToDateFetch,
+      },
+    })
+    assert.equal(upToDate.exitCode, 0)
+    assert.equal(
+      (assertContract(upToDate).data as { status: string }).status,
+      'up_to_date'
+    )
+    assert.deepEqual(await readdir(binDir), ['acme.exe'])
+
+    // Background worker also cleans up stale .old on Windows standalone.
+    await writeFile(backupBin, 'v1-for-worker')
+    await runUpdateWorker(cli.options, cli.envPrefix, env, {
+      execPath: fakeBin,
+      argv1: 'B:/~BUN/root/acme.exe',
+      platform: 'win32',
+      fetch: upToDateFetch,
+    })
+    assert.deepEqual(await readdir(binDir), ['acme.exe'])
   })
 })
 
@@ -1853,14 +2235,18 @@ describe('skill refresh on upgrade', () => {
   test('executes a real newly swapped executable script on disk during standalone upgrade', async () => {
     const binDir = join(root, 'real-bin')
     await mkdir(binDir, { recursive: true })
-    const fakeBin = join(binDir, 'acme')
-    await writeFile(fakeBin, '#!/bin/sh\necho old\n', { mode: 0o755 })
+    const isWin = process.platform === 'win32'
+    const fakeBin = join(binDir, isWin ? 'acme.cmd' : 'acme')
+    await writeFile(
+      fakeBin,
+      isWin ? '@echo off\r\necho old\r\n' : '#!/bin/sh\necho old\n',
+      { mode: 0o755 }
+    )
 
     // Downloadable "v2 binary" is a real executable Node script that answers
     // `skills status --scope global --json` and `skills install ...`.
     const markerFile = join(root, 'skills-refreshed.txt')
-    const v2Script = [
-      `#!${process.execPath}`,
+    const v2Body = [
       `const { writeFileSync } = require('node:fs')`,
       `const args = process.argv.slice(2)`,
       `if (args[0] === 'skills' && args[1] === 'status' && args.includes('global')) {`,
@@ -1872,7 +2258,11 @@ describe('skill refresh on upgrade', () => {
       `  process.stdout.write(JSON.stringify({ data: { version: '2.0.0', skills: [] } }) + '\\n')`,
       `}`,
     ].join('\n')
-    const v2Bytes = Buffer.from(`${v2Script}\n`)
+    const v2Bytes = Buffer.from(
+      isWin
+        ? `@echo off\r\n"${process.execPath}" -e "eval(Buffer.from('${Buffer.from(v2Body).toString('base64')}','base64').toString('utf8'))" acme %*\r\n`
+        : `#!${process.execPath}\n${v2Body}\n`
+    )
     const digest = sha256(v2Bytes)
     const platformKey = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
 
@@ -2092,8 +2482,13 @@ describe('skill refresh on upgrade', () => {
   test('does not print a stale-skill notice after human-mode upgrade refreshes global skills', async () => {
     const binDir = join(root, 'human-bin')
     await mkdir(binDir, { recursive: true })
-    const fakeBin = join(binDir, 'acme')
-    await writeFile(fakeBin, '#!/bin/sh\necho old\n', { mode: 0o755 })
+    const isWin = process.platform === 'win32'
+    const fakeBin = join(binDir, isWin ? 'acme.cmd' : 'acme')
+    await writeFile(
+      fakeBin,
+      isWin ? '@echo off\r\necho old\r\n' : '#!/bin/sh\necho old\n',
+      { mode: 0o755 }
+    )
 
     // Pre-install global claude skill at v1.0.0 inside the suite's HOME so
     // staleNotice (which reads os.homedir()) would inspect it if not skipped.
@@ -2113,8 +2508,7 @@ describe('skill refresh on upgrade', () => {
     // v2 binary updates the global skill manifest to version 2.0.0.
     const newSkill = '---\nname: acme\ndescription: v2\n---\n'
     const newDigest = sha256(Buffer.from(newSkill))
-    const v2Script = [
-      `#!${process.execPath}`,
+    const v2Body = [
       `const { writeFileSync } = require('node:fs')`,
       `const args = process.argv.slice(2)`,
       `if (args[0] === 'skills' && args[1] === 'status' && args.includes('global')) {`,
@@ -2127,7 +2521,11 @@ describe('skill refresh on upgrade', () => {
       `  process.stdout.write(JSON.stringify({ data: { version: '2.0.0', skills: [] } }) + '\\n')`,
       `}`,
     ].join('\n')
-    const v2Bytes = Buffer.from(`${v2Script}\n`)
+    const v2Bytes = Buffer.from(
+      isWin
+        ? `@echo off\r\n"${process.execPath}" -e "eval(Buffer.from('${Buffer.from(v2Body).toString('base64')}','base64').toString('utf8'))" acme %*\r\n`
+        : `#!${process.execPath}\n${v2Body}\n`
+    )
     const digest = sha256(v2Bytes)
     const platformKey = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
 
@@ -2230,6 +2628,160 @@ describe('skill refresh on upgrade', () => {
     assert.throws(
       () => makeCli({ npm: 'acme & calc' }),
       /must be a valid npm package name/
+    )
+  })
+
+  test('windows standalone upgrade refreshes global skills using the newly installed targetPath even while .old is locked', async () => {
+    const v1Skills = join(root, 'win-skills-v1')
+    const v2Skills = join(root, 'win-skills-v2')
+    await mkdir(join(v1Skills, 'acme'), { recursive: true })
+    await mkdir(join(v2Skills, 'acme'), { recursive: true })
+    await writeFile(join(v1Skills, 'acme/SKILL.md'), 'win skill v1\n')
+    await writeFile(join(v2Skills, 'acme/SKILL.md'), 'win skill v2\n')
+
+    const v1Cli = makeCli(
+      { manifestUrl: 'https://example.com/latest.json' },
+      { version: '1.0.0', skills: v1Skills }
+    )
+    const v2Cli = makeCli(
+      { manifestUrl: 'https://example.com/latest.json' },
+      { version: '2.0.0', skills: v2Skills }
+    )
+
+    assertContract(
+      await invoke(v1Cli, [
+        'skills',
+        'install',
+        '--scope',
+        'global',
+        '--target',
+        'claude',
+      ])
+    )
+    assertContract(
+      await invoke(v1Cli, ['skills', 'install', '--target', 'agents'])
+    )
+
+    const binDir = join(root, 'win-skills-bin')
+    await mkdir(binDir, { recursive: true })
+    const fakeBin = join(binDir, 'acme.exe')
+    const backupBin = standaloneBackupPath(fakeBin)
+    await writeFile(fakeBin, 'v1-win-exe')
+    const newBytes = Buffer.from('v2-win-exe')
+    const digest = sha256(newBytes)
+
+    let rmBackupAttempts = 0
+    const invoked: Array<{ cmd: string; args: string[] }> = []
+    const res = await executeCli(v1Cli, ['upgrade', '--json'], {
+      env,
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        platform: 'win32',
+        arch: 'x64',
+        execPath: fakeBin,
+        argv1: 'B:/~BUN/root/acme.exe',
+        fetch: (input) => {
+          if (String(input).endsWith('latest.json')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  version: '2.0.0',
+                  platforms: {
+                    'windows-x64': {
+                      url: 'https://example.com/acme-2.0.0.exe',
+                      sha256: digest,
+                    },
+                  },
+                })
+              )
+            )
+          }
+          return Promise.resolve(new Response(newBytes))
+        },
+        fs: {
+          rm: async (path, options) => {
+            if (path === backupBin) {
+              rmBackupAttempts++
+              if (rmBackupAttempts === 2) {
+                const err = new Error('EPERM: locked') as NodeJS.ErrnoException
+                err.code = 'EPERM'
+                throw err
+              }
+            }
+            await rm(path, options)
+          },
+        },
+        execCommand: async (cmd, args, opts) => {
+          invoked.push({ cmd, args })
+          assert.equal(cmd, fakeBin)
+          assert.equal(await readFile(fakeBin, 'utf8'), 'v2-win-exe')
+          const childRes = await invoke(v2Cli, args, { env: opts.env })
+          return {
+            exitCode: childRes.exitCode,
+            stdout: childRes.stdout,
+            stderr: childRes.stderr,
+          }
+        },
+      },
+    })
+
+    const contract = assertContract(res)
+    assert.equal(res.exitCode, 0)
+    assert.deepEqual(contract.data, {
+      status: 'upgraded',
+      installMethod: 'standalone',
+      currentVersion: '1.0.0',
+      targetVersion: '2.0.0',
+      path: fakeBin,
+      skills: [
+        {
+          name: 'acme',
+          target: 'claude',
+          path: join(home, '.claude/skills/acme'),
+          action: 'updated',
+        },
+      ],
+    })
+    assert.deepEqual(contract.next, [
+      {
+        by: 'agent',
+        command: 'acme skills install',
+        description: 'Update the stale project skills in this directory',
+      },
+    ])
+    assert.equal(invoked.length, 3)
+    assert.equal(
+      await readFile(join(home, '.claude/skills/acme/SKILL.md'), 'utf8'),
+      'win skill v2\n'
+    )
+    // Backup remained locked during upgrade; next invocation removes it.
+    assert.equal(await readFile(backupBin, 'utf8'), 'v1-win-exe')
+    const nextRun = await executeCli(v2Cli, ['doctor', '--json'], {
+      env,
+      stdoutTTY: false,
+      stderrTTY: false,
+      runtime: {
+        platform: 'win32',
+        execPath: fakeBin,
+        argv1: 'B:/~BUN/root/acme.exe',
+      },
+    })
+    assert.equal(nextRun.exitCode, 0)
+    assert.deepEqual(await readdir(binDir), ['acme.exe'])
+
+    // Direct .exe paths (including paths with spaces) spawn without cmd.exe shell on win32.
+    assert.deepEqual(
+      buildExecSpawn(
+        'C:\\Program Files\\Acme\\acme.exe',
+        ['skills', 'status', '--scope', 'global', '--json'],
+        'win32'
+      ),
+      {
+        command: 'C:\\Program Files\\Acme\\acme.exe',
+        args: ['skills', 'status', '--scope', 'global', '--json'],
+        shell: false,
+      }
     )
   })
 })

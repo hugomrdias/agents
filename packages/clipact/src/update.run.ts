@@ -77,6 +77,19 @@ export interface CommandResult {
   stderr: string
 }
 
+/** Filesystem primitives used for standalone binary replacement and backup cleanup. */
+export interface StandaloneFs {
+  stat: (path: string) => Promise<{ mode: number }>
+  writeFile: (
+    path: string,
+    data: Buffer,
+    options?: { mode?: number }
+  ) => Promise<void>
+  chmod: (path: string, mode: number) => Promise<void>
+  rename: (oldPath: string, newPath: string) => Promise<void>
+  rm: (path: string, options?: { force?: boolean }) => Promise<void>
+}
+
 /** Injectable runtime dependencies for deterministic tests. */
 export interface UpdateRuntime {
   execPath?: string
@@ -87,6 +100,8 @@ export interface UpdateRuntime {
   now?: () => number
   realpathSync?: (path: string) => string
   fetch?: typeof globalThis.fetch
+  /** Replaces filesystem calls used for standalone binary replacement and backup cleanup. */
+  fs?: Partial<StandaloneFs>
   /** Replaces spawning the detached background worker. */
   spawnWorker?: (env: Env, install: DetectedInstall) => void
   /** Replaces running external commands (package manager or newly installed binary). */
@@ -113,6 +128,90 @@ const GLOBAL_LAYOUT_RE =
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const UPGRADE_FETCH_TIMEOUT_MS = 30_000
 const SKILL_REFRESH_TIMEOUT_MS = 15_000
+const DEFAULT_STANDALONE_FS: StandaloneFs = {
+  stat,
+  writeFile,
+  chmod,
+  rename,
+  rm,
+}
+
+/** Merges optional test filesystem overrides with Node's default `fs/promises` primitives. */
+function resolveStandaloneFs(overrides?: Partial<StandaloneFs>): StandaloneFs {
+  return overrides
+    ? { ...DEFAULT_STANDALONE_FS, ...overrides }
+    : DEFAULT_STANDALONE_FS
+}
+
+/** Resolves symlinks on `execPath`, falling back to `execPath` on error. */
+async function resolveTargetPath(
+  execPath: string,
+  runtime?: UpdateRuntime
+): Promise<string> {
+  if (runtime?.realpathSync) {
+    return safeRealpath(execPath, runtime.realpathSync)
+  }
+  try {
+    return await realpath(execPath)
+  } catch {
+    return execPath
+  }
+}
+
+/**
+ * Returns the same-directory `.old` backup path used during Windows in-place
+ * standalone binary upgrades.
+ */
+export function standaloneBackupPath(targetPath: string): string {
+  return `${targetPath}.old`
+}
+
+/**
+ * Best-effort removal of the `.old` backup file left beside `targetPath` after
+ * a Windows standalone upgrade. Ignores `ENOENT` and lock errors (`EBUSY`,
+ * `EPERM`, `EACCES`) while a previous process still holds the handle, returning
+ * `true` when no backup remains and `false` otherwise.
+ */
+export async function cleanupStandaloneBackup(
+  targetPath: string,
+  options: { fs?: Partial<StandaloneFs> } = {}
+): Promise<boolean> {
+  const fs = resolveStandaloneFs(options.fs)
+  const backupPath = standaloneBackupPath(targetPath)
+  try {
+    await fs.rm(backupPath, { force: true })
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return true
+    }
+    // Ignore EBUSY, EPERM, EACCES (file still held open by the previous
+    // Windows process) and any other best-effort cleanup error.
+    return false
+  }
+}
+
+/**
+ * Best-effort removal of a stale `.old` backup beside the running Windows
+ * standalone executable on subsequent invocations. No-ops on non-Windows
+ * platforms and for non-standalone installations.
+ */
+export async function cleanupStaleStandaloneBackup(
+  env: Env,
+  runtime?: UpdateRuntime
+): Promise<boolean> {
+  const platform = runtime?.platform ?? process.platform
+  if (platform !== 'win32') {
+    return false
+  }
+  const install = detectInstallFromRuntime(env, runtime)
+  if (install.installMethod !== 'standalone') {
+    return false
+  }
+  const execPath = runtime?.execPath ?? process.execPath
+  const targetPath = await resolveTargetPath(execPath, runtime)
+  return await cleanupStandaloneBackup(targetPath, { fs: runtime?.fs })
+}
 
 /** Returns `true` when `execBase` names a JS runtime binary rather than a compiled CLI. */
 function isRuntimeBinary(execBase: string): boolean {
@@ -644,6 +743,7 @@ export async function runUpdateWorker(
   if (!update) {
     return
   }
+  await cleanupStaleStandaloneBackup(env, runtime)
   const dir = resolveDir(
     cli.name,
     frameworkVariables(envPrefix).config,
@@ -1380,18 +1480,84 @@ async function touchCache(
 }
 
 /**
- * Downloads a standalone binary, verifies its SHA-256 checksum, and atomically
- * replaces `targetPath` via a same-directory temp file and rename.
+ * Replaces a Windows standalone executable in place using the rename-aside
+ * pattern: writes the verified binary to `tmpPath`, removes any stale `.old`
+ * backup, renames `targetPath` aside to `${targetPath}.old`, moves `tmpPath`
+ * into `targetPath`, rolls back on failure, and best-effort removes `.old`.
+ */
+async function swapStandaloneWindows(
+  targetPath: string,
+  tmpPath: string,
+  bytes: Buffer,
+  fs: StandaloneFs
+): Promise<void> {
+  const backupPath = standaloneBackupPath(targetPath)
+  let movedAside = false
+  try {
+    await fs.writeFile(tmpPath, bytes)
+    try {
+      await fs.rm(backupPath, { force: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error
+      }
+    }
+    try {
+      await fs.rename(targetPath, backupPath)
+      movedAside = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error
+      }
+    }
+    await fs.rename(tmpPath, targetPath)
+  } catch (error) {
+    let rollbackError: unknown
+    if (movedAside) {
+      try {
+        await fs.rename(backupPath, targetPath)
+      } catch (err) {
+        rollbackError = err
+      }
+    }
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined)
+    const detail = error instanceof Error ? error.message : String(error)
+    const rollbackDetail = rollbackError
+      ? ` Rollback from ${backupPath} also failed: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}.`
+      : ''
+    throw new CliError({
+      code: 'upgrade_failed',
+      message: `Could not replace ${targetPath}: ${detail}${rollbackDetail}`,
+      cause: error,
+    })
+  }
+  if (movedAside) {
+    await cleanupStandaloneBackup(targetPath, { fs })
+  }
+}
+
+/**
+ * Downloads a standalone binary, verifies its SHA-256 checksum, and replaces
+ * `targetPath` via a same-directory temp file and rename. On Windows
+ * (`win32`), renames the running executable aside to `${targetPath}.old`
+ * first, rolls back if moving the verified temp file into place fails, and
+ * attempts best-effort cleanup of the backup.
+ *
+ * @see https://github.com/hugomrdias/agents/blob/main/packages/clipact/README.md#updates
  */
 export async function replaceStandaloneBinary(params: {
   asset: ReleaseAsset
   targetPath: string
+  platform?: NodeJS.Platform
   signal?: AbortSignal
   fetch?: typeof globalThis.fetch
+  fs?: Partial<StandaloneFs>
   onPhase?: (phase: 'download' | 'verify' | 'install') => void
 }): Promise<void> {
   const { asset, targetPath, signal, onPhase } = params
+  const platform = params.platform ?? process.platform
   const fetchFn = params.fetch ?? globalThis.fetch
+  const fs = resolveStandaloneFs(params.fs)
   if (!isAllowedUpdateUrl(asset.url)) {
     throw new CliError({
       code: 'upgrade_failed',
@@ -1426,7 +1592,19 @@ export async function replaceStandaloneBinary(params: {
       message: `Download failed with HTTP ${response.status} for ${asset.url}.`,
     })
   }
-  const bytes = Buffer.from(await response.arrayBuffer())
+  let bytes: Buffer
+  try {
+    bytes = Buffer.from(await response.arrayBuffer())
+  } catch (error) {
+    if (signal?.aborted) {
+      throw signal.reason
+    }
+    throw new CliError({
+      code: 'service_unavailable',
+      message: `Could not download ${asset.url}: ${error instanceof Error ? error.message : String(error)}`,
+      cause: error,
+    })
+  }
   onPhase?.('verify')
   const actual = createHash('sha256').update(bytes).digest('hex')
   const expected = asset.sha256.toLowerCase()
@@ -1437,27 +1615,35 @@ export async function replaceStandaloneBinary(params: {
       retryable: false,
     })
   }
+  if (signal?.aborted) {
+    throw signal.reason
+  }
 
   onPhase?.('install')
+  const tmpPath = join(
+    dirname(targetPath),
+    `.${basename(targetPath)}.upgrade.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  )
+  if (platform === 'win32') {
+    await swapStandaloneWindows(targetPath, tmpPath, bytes, fs)
+    return
+  }
+
   let mode = 0o755
   try {
-    const currentMode = (await stat(targetPath)).mode & 0o777
+    const currentMode = (await fs.stat(targetPath)).mode & 0o777
     if (currentMode) {
       mode = currentMode | 0o100
     }
   } catch {
     // Use default 0o755 if stat fails.
   }
-  const tmpPath = join(
-    dirname(targetPath),
-    `.${basename(targetPath)}.upgrade.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
-  )
   try {
-    await writeFile(tmpPath, bytes, { mode })
-    await chmod(tmpPath, mode)
-    await rename(tmpPath, targetPath)
+    await fs.writeFile(tmpPath, bytes, { mode })
+    await fs.chmod(tmpPath, mode)
+    await fs.rename(tmpPath, targetPath)
   } catch (error) {
-    await rm(tmpPath, { force: true }).catch(() => undefined)
+    await fs.rm(tmpPath, { force: true }).catch(() => undefined)
     throw new CliError({
       code: 'upgrade_failed',
       message: `Could not replace ${targetPath}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1819,14 +2005,12 @@ export function upgradeHandler(
     await touchCache(dir, manifest.version, now)
 
     const targetVersion = requestedVersion ?? manifest.version
-    let targetPath: string
-    try {
-      targetPath = await realpath(execPath)
-    } catch {
-      targetPath = execPath
-    }
+    const targetPath = await resolveTargetPath(execPath, runtime)
 
     if (!requestedVersion && !isNewerVersion(targetVersion, cli.version)) {
+      if (platform === 'win32' && !ctx.dryRun) {
+        await cleanupStandaloneBackup(targetPath, { fs: runtime?.fs })
+      }
       const projectNext = await staleProjectNext({
         cli,
         env,
@@ -1869,26 +2053,13 @@ export function upgradeHandler(
       })
     }
 
-    if (platform === 'win32') {
-      throw new CliError({
-        code: 'upgrade_unsupported',
-        message:
-          'In-place standalone binary replacement is not supported on Windows.',
-        retryable: false,
-        next: [
-          {
-            by: 'user',
-            description: `Download ${asset.url} (SHA-256 ${asset.sha256}) and replace ${targetPath}`,
-          },
-        ],
-      })
-    }
-
     await replaceStandaloneBinary({
       asset,
       targetPath,
+      platform,
       signal: ctx.signal,
       fetch: fetchFn,
+      fs: runtime?.fs,
       onPhase: (phase) => {
         if (phase === 'download') {
           ctx.progress({
