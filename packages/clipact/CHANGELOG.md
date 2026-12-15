@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/hugomrdias/agents/compare/clipact-v0.8.1...clipact-v0.9.0) (2026-12-15)
+
+
+### Features
+
+* **clipact:** support in-place standalone binary upgrades on Windows ([#33](https://github.com/hugomrdias/agents/issues/33)) ([98f92c3](https://github.com/hugomrdias/agents/commit/98f92c307d34e86e0268d4cdcf4f9a3c90ef63e2))
+
 ## [0.8.1](https://github.com/hugomrdias/agents/compare/clipact-v0.8.0...clipact-v0.8.1) (2026-12-11)
 
 
