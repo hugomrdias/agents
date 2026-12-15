@@ -1,7 +1,15 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { realpathSync as fsRealpathSync, readFileSync } from 'node:fs'
-import { chmod, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { type Env, isSet } from './agent.ts'
 import {
@@ -80,6 +88,7 @@ export interface CommandResult {
 /** Filesystem primitives used for standalone binary replacement and backup cleanup. */
 export interface StandaloneFs {
   stat: (path: string) => Promise<{ mode: number }>
+  readdir: (path: string) => Promise<string[]>
   writeFile: (
     path: string,
     data: Buffer,
@@ -128,12 +137,19 @@ const GLOBAL_LAYOUT_RE =
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const UPGRADE_FETCH_TIMEOUT_MS = 30_000
 const SKILL_REFRESH_TIMEOUT_MS = 15_000
+const LOCKED_FILE_CODES = new Set(['EBUSY', 'EPERM', 'EACCES'])
 const DEFAULT_STANDALONE_FS: StandaloneFs = {
   stat,
+  readdir: (path) => readdir(path),
   writeFile,
   chmod,
   rename,
   rm,
+}
+
+/** Escapes regular-expression metacharacters in a literal string. */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /** Merges optional test filesystem overrides with Node's default `fs/promises` primitives. */
@@ -167,17 +183,25 @@ export function standaloneBackupPath(targetPath: string): string {
 }
 
 /**
- * Best-effort removal of the `.old` backup file left beside `targetPath` after
- * a Windows standalone upgrade. Ignores `ENOENT` and lock errors (`EBUSY`,
- * `EPERM`, `EACCES`) while a previous process still holds the handle, returning
- * `true` when no backup remains and `false` otherwise.
+ * Returns a unique same-directory fallback backup path used when the primary
+ * `.old` backup is still locked by an earlier running Windows process.
  */
-export async function cleanupStandaloneBackup(
-  targetPath: string,
-  options: { fs?: Partial<StandaloneFs> } = {}
+function fallbackStandaloneBackupPath(targetPath: string): string {
+  return `${targetPath}.${process.pid}.${randomBytes(4).toString('hex')}.old`
+}
+
+/** Matches fallback backup filenames created alongside `targetPath`. */
+function fallbackBackupPattern(targetPath: string): RegExp {
+  return new RegExp(
+    `^${escapeRegExp(basename(targetPath))}\\.\\d+\\.[0-9a-f]{8}\\.old$`
+  )
+}
+
+/** Best-effort removal of a single backup file, returning `true` when absent. */
+async function tryRemoveBackupFile(
+  backupPath: string,
+  fs: StandaloneFs
 ): Promise<boolean> {
-  const fs = resolveStandaloneFs(options.fs)
-  const backupPath = standaloneBackupPath(targetPath)
   try {
     await fs.rm(backupPath, { force: true })
     return true
@@ -185,10 +209,45 @@ export async function cleanupStandaloneBackup(
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return true
     }
-    // Ignore EBUSY, EPERM, EACCES (file still held open by the previous
+    // Ignore EBUSY, EPERM, EACCES (file still held open by a previous
     // Windows process) and any other best-effort cleanup error.
     return false
   }
+}
+
+/**
+ * Best-effort removal of `.old` backup files left beside `targetPath` after
+ * Windows standalone upgrades (both `${targetPath}.old` and any unique
+ * fallback `${targetPath}.<pid>.<hex>.old` files created while `.old` was
+ * locked). Ignores `ENOENT` and lock errors (`EBUSY`, `EPERM`, `EACCES`),
+ * returning `true` when no matching backups remain and `false` otherwise.
+ */
+export async function cleanupStandaloneBackup(
+  targetPath: string,
+  options: { fs?: Partial<StandaloneFs> } = {}
+): Promise<boolean> {
+  const fs = resolveStandaloneFs(options.fs)
+  let allRemoved = await tryRemoveBackupFile(
+    standaloneBackupPath(targetPath),
+    fs
+  )
+  const dir = dirname(targetPath)
+  const pattern = fallbackBackupPattern(targetPath)
+  let entries: string[]
+  try {
+    entries = await fs.readdir(dir)
+  } catch {
+    return allRemoved
+  }
+  for (const entry of entries) {
+    if (!pattern.test(entry)) {
+      continue
+    }
+    if (!(await tryRemoveBackupFile(join(dir, entry), fs))) {
+      allRemoved = false
+    }
+  }
+  return allRemoved
 }
 
 /**
@@ -1482,8 +1541,10 @@ async function touchCache(
 /**
  * Replaces a Windows standalone executable in place using the rename-aside
  * pattern: writes the verified binary to `tmpPath`, removes any stale `.old`
- * backup, renames `targetPath` aside to `${targetPath}.old`, moves `tmpPath`
- * into `targetPath`, rolls back on failure, and best-effort removes `.old`.
+ * backup (falling back to a unique `<exe>.<pid>.<hex>.old` path when `.old`
+ * is still locked by an earlier process), renames `targetPath` aside, moves
+ * `tmpPath` into `targetPath`, rolls back on failure, and best-effort removes
+ * the backup.
  */
 async function swapStandaloneWindows(
   targetPath: string,
@@ -1491,14 +1552,17 @@ async function swapStandaloneWindows(
   bytes: Buffer,
   fs: StandaloneFs
 ): Promise<void> {
-  const backupPath = standaloneBackupPath(targetPath)
+  let backupPath = standaloneBackupPath(targetPath)
   let movedAside = false
   try {
     await fs.writeFile(tmpPath, bytes)
     try {
       await fs.rm(backupPath, { force: true })
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code && LOCKED_FILE_CODES.has(code)) {
+        backupPath = fallbackStandaloneBackupPath(targetPath)
+      } else if (code !== 'ENOENT') {
         throw error
       }
     }
@@ -1532,7 +1596,7 @@ async function swapStandaloneWindows(
     })
   }
   if (movedAside) {
-    await cleanupStandaloneBackup(targetPath, { fs })
+    await tryRemoveBackupFile(backupPath, fs)
   }
 }
 

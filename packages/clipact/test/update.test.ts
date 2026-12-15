@@ -1786,9 +1786,57 @@ describe('upgrade command across install methods', () => {
     assert.equal(await readFile(backupBin, 'utf8'), 'v1-exe')
     assert.deepEqual(await readdir(binDir), ['acme.exe.old'])
 
-    // Restore fakeBin and test failure removing a locked stale .old BEFORE moving targetPath.
+    // Restore fakeBin and test that a locked stale .old (EBUSY/EPERM/EACCES)
+    // falls back to a unique <exe>.<pid>.<hex>.old backup instead of aborting.
     await rename(backupBin, fakeBin)
     await writeFile(backupBin, 'locked-v0')
+    let fallbackBackup: string | undefined
+    await replaceStandaloneBinary({
+      asset: { url: 'https://example.com/acme.exe', sha256: validSha },
+      targetPath: fakeBin,
+      platform: 'win32',
+      fetch: () => Promise.resolve(new Response(v2Bytes)),
+      fs: {
+        rename: async (oldPath, newPath) => {
+          if (oldPath === fakeBin) {
+            fallbackBackup = newPath
+          }
+          await rename(oldPath, newPath)
+        },
+        rm: async (path, options) => {
+          if (path === backupBin || path === fallbackBackup) {
+            const err = new Error(
+              'EPERM: backup locked'
+            ) as NodeJS.ErrnoException
+            err.code = 'EPERM'
+            throw err
+          }
+          await rm(path, options)
+        },
+      },
+    })
+    assert.ok(fallbackBackup)
+    assert.notEqual(fallbackBackup, backupBin)
+    assert.match(fallbackBackup, /acme\.exe\.\d+\.[0-9a-f]{8}\.old$/)
+    assert.equal(await readFile(fakeBin, 'utf8'), 'v2-exe')
+    assert.equal(await readFile(backupBin, 'utf8'), 'locked-v0')
+    assert.equal(await readFile(fallbackBackup, 'utf8'), 'v1-exe')
+
+    // Subsequent cleanup removes both .old and the unique fallback backup,
+    // while leaving unrelated .old files untouched.
+    const unrelatedOld = join(binDir, 'other.exe.old')
+    await writeFile(unrelatedOld, 'unrelated')
+    assert.equal(await cleanupStandaloneBackup(fakeBin), true)
+    assert.deepEqual((await readdir(binDir)).sort(), [
+      'acme.exe',
+      'other.exe.old',
+    ])
+
+    // Non-lock error (such as EIO) removing stale .old still aborts cleanly
+    // before touching targetPath and cleans up the temp file.
+    await writeFile(fakeBin, 'v1-exe')
+    await writeFile(backupBin, 'stale-v0')
+    await rm(unrelatedOld, { force: true })
     await assert.rejects(
       () =>
         replaceStandaloneBinary({
@@ -1800,9 +1848,9 @@ describe('upgrade command across install methods', () => {
             rm: async (path, options) => {
               if (path === backupBin) {
                 const err = new Error(
-                  'EBUSY: stale backup locked'
+                  'EIO: disk error'
                 ) as NodeJS.ErrnoException
-                err.code = 'EBUSY'
+                err.code = 'EIO'
                 throw err
               }
               await rm(path, options)
@@ -1814,9 +1862,8 @@ describe('upgrade command across install methods', () => {
         'code' in error &&
         (error as { code: string }).code === 'upgrade_failed'
     )
-    // Original binary and locked backup stay intact, temp file cleaned up.
     assert.equal(await readFile(fakeBin, 'utf8'), 'v1-exe')
-    assert.equal(await readFile(backupBin, 'utf8'), 'locked-v0')
+    assert.equal(await readFile(backupBin, 'utf8'), 'stale-v0')
     assert.deepEqual((await readdir(binDir)).sort(), [
       'acme.exe',
       'acme.exe.old',
@@ -1962,6 +2009,93 @@ describe('upgrade command across install methods', () => {
       fetch: upToDateFetch,
     })
     assert.deepEqual(await readdir(binDir), ['acme.exe'])
+  })
+
+  test('windows commands skip importing update.run.ts when no .old backup exists', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'clipact-win-lazy-'))
+    closers.push(() => rm(dir, { recursive: true, force: true }))
+    const fakeBin = join(dir, 'acme.exe')
+    await writeFile(fakeBin, 'v2-exe')
+
+    const hook = join(dir, 'hook.mjs')
+    const trace = join(dir, 'trace.txt')
+    await writeFile(
+      hook,
+      `import module from 'node:module'
+import { appendFileSync } from 'node:fs'
+module.registerHooks({
+  load(url, context, next) {
+    if (url.includes('update.run.ts')) appendFileSync(process.env.TRACE, url + '\\n')
+    return next(url, context)
+  },
+})`
+    )
+
+    const runner = join(dir, 'run.ts')
+    const cliUrl = new URL('../src/cli.ts', import.meta.url).href
+    const defineUrl = new URL('../src/define.ts', import.meta.url).href
+    const updateUrl = new URL('../src/update.ts', import.meta.url).href
+    await writeFile(
+      runner,
+      `import { Readable, Writable } from 'node:stream'
+import { defineCli } from ${JSON.stringify(cliUrl)}
+import { defineCommand, defineHandler } from ${JSON.stringify(defineUrl)}
+import { updateRuntimes } from ${JSON.stringify(updateUrl)}
+
+const ping = defineCommand({
+  name: 'ping',
+  description: 'Ping',
+  readOnly: true,
+  handler: async () => ({ default: defineHandler(ping, (ctx) => ctx.ok({ ok: true })) }),
+})
+const cli = defineCli({
+  name: 'acme',
+  version: '2.0.0',
+  commands: [ping],
+  update: { manifestUrl: 'https://example.com/latest.json' },
+})
+const sink = () => Object.assign(new Writable({ write(_c, _e, cb) { cb() } }), { isTTY: false })
+const io = {
+  env: { NO_UPDATE_NOTIFIER: '1' },
+  stdin: Object.assign(Readable.from([]), { isTTY: false }),
+  stdout: sink(),
+  stderr: sink(),
+}
+updateRuntimes.set(io, {
+  platform: 'win32',
+  execPath: ${JSON.stringify(fakeBin)},
+  argv1: 'B:/~BUN/root/acme.exe',
+})
+await cli.execute(['ping', '--json'], io, { updateCheck: false })
+`
+    )
+
+    // Without .old present, update.run.ts is never loaded.
+    const res1 = await exec(runner, [], {
+      env: { NODE_OPTIONS: `--import=${hook}`, TRACE: trace },
+    })
+    assert.equal(res1.exitCode, 0, res1.stderr)
+    let traced = ''
+    try {
+      traced = await readFile(trace, 'utf8')
+    } catch {
+      traced = ''
+    }
+    assert.equal(traced, '')
+
+    // With .old present, update.run.ts loads and removes the backup.
+    const backupBin = standaloneBackupPath(fakeBin)
+    await writeFile(backupBin, 'v1-exe')
+    const res2 = await exec(runner, [], {
+      env: { NODE_OPTIONS: `--import=${hook}`, TRACE: trace },
+    })
+    assert.equal(res2.exitCode, 0, res2.stderr)
+    traced = await readFile(trace, 'utf8')
+    assert.match(traced, /update\.run\.ts/)
+    assert.deepEqual(
+      (await readdir(dir)).filter((name) => name.startsWith('acme.exe')),
+      ['acme.exe']
+    )
   })
 })
 

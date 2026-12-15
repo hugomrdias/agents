@@ -830,7 +830,8 @@ class Invocation {
 
   /**
    * Best-effort removal of a stale `.old` backup left beside a Windows
-   * standalone executable after an earlier in-place upgrade.
+   * standalone executable after an earlier in-place upgrade. Checks for
+   * `<exe>.old` before importing `update.run.ts` so normal runs stay lazy.
    */
   async #cleanupStandaloneBackup(path: string[]): Promise<void> {
     const { cli, io } = this.#state
@@ -843,6 +844,19 @@ class Invocation {
       return
     }
     try {
+      if (!runtime?.fs) {
+        const execPath = runtime?.execPath ?? process.execPath
+        const { existsSync, realpathSync } = await import('node:fs')
+        let targetPath = execPath
+        try {
+          targetPath = (runtime?.realpathSync ?? realpathSync)(execPath)
+        } catch {
+          targetPath = execPath
+        }
+        if (!existsSync(`${targetPath}.old`)) {
+          return
+        }
+      }
       const run = await import('./update.run.ts')
       await run.cleanupStaleStandaloneBackup(io.env, runtime)
     } catch {
