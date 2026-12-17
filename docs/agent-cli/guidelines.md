@@ -180,7 +180,7 @@ The CLI chooses only `0` and `1`. The platform produces a few other codes:
 Detect agents from environment variables, in this order:
 
 1. `AI_AGENT`, the generic convention, then `AGENT`. [`@vercel/detect-agent`](https://www.npmjs.com/package/@vercel/detect-agent) promotes `AI_AGENT`, and gh and [`std-env`](https://github.com/unjs/std-env) honor it. Amp and Goose use `AGENT`.
-2. Vendor variables, including `CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, `CODEX_THREAD_ID`, `CODEX_CI`, `GEMINI_CLI`, `CURSOR_AGENT`, `OPENCODE`, `AUGMENT_AGENT`, `COPILOT_AGENT_SESSION_ID`, `AMP_CURRENT_THREAD_ID`, and `QWEN_CODE_SESSION_ID`. `cf` keeps a maintained list ([source](https://github.com/cloudflare/cf/blob/45f8332/packages/cli/src/lib/agent-context.ts)).
+2. Vendor variables, including `CLAUDE_CODE_IS_COWORK`, `CLAUDECODE`, `CLAUDE_CODE`, `CLAUDE_CODE_CHILD_SESSION`, `CODEX_THREAD_ID`, `CODEX_CI`, `CODEX_SANDBOX`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `CURSOR_AGENT`, `OPENCODE`, `OPENCODE_CLIENT`, `AUGMENT_AGENT`, `COPILOT_AGENT_SESSION_ID`, `COPILOT_CLI`, `AMP_CURRENT_THREAD_ID`, and `QWEN_CODE_SESSION_ID`. `cf` keeps a maintained list ([source](https://github.com/cloudflare/cf/blob/45f8332/packages/cli/src/lib/agent-context.ts)).
 3. A user override: the `--agent` or `--no-agent` flag, or `ACME_AGENT=1` or `ACME_AGENT=0`.
 
 Prefer a maintained library to a private list. `std-env` exports `isAgent` and `agent`, and `@vercel/detect-agent` is similar. Do not treat `CI` or `TERM` as agent signals. Detection is a heuristic. IDE terminals that a human may use also set `CLAUDECODE=1`. For that reason, detection may change only presentation defaults, and the user must be able to override it.

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { Writable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { describe, test } from 'node:test'
 import * as z from 'zod'
 import { identifyAgent } from '../src/agent.ts'
@@ -10,6 +10,8 @@ import {
   detectAgent,
 } from '../src/index.ts'
 import { fromJsonSchema } from '../src/json-schema.ts'
+import { resolveMode } from '../src/mode.ts'
+import { scanGlobalFlags } from '../src/route.ts'
 import {
   formatElapsed,
   HEARTBEAT_FIRST_MS,
@@ -27,6 +29,11 @@ describe('detectAgent', () => {
       detectAgent({ AI_AGENT: 'claude-code', CODEX_CI: '1' }),
       'claude-code'
     )
+    assert.equal(
+      detectAgent({ AI_AGENT: 'codex', ANTIGRAVITY_AGENT: '1' }),
+      'codex'
+    )
+    assert.equal(detectAgent({ AGENT: 'amp', ANTIGRAVITY_AGENT: '1' }), 'amp')
     assert.equal(detectAgent({ AGENT: 'amp' }), 'amp')
     assert.equal(detectAgent({ AI_AGENT: '1' }), 'unknown')
     assert.equal(
@@ -36,6 +43,33 @@ describe('detectAgent', () => {
     assert.equal(detectAgent({ CODEX_THREAD_ID: 't1' }), 'codex')
     assert.equal(
       detectAgent({ AI_AGENT: '0', CI: 'true', TERM: 'dumb' }),
+      false
+    )
+  })
+
+  test('detects vendor variables and ignores off or ambiguous values', () => {
+    assert.equal(detectAgent({ ANTIGRAVITY_AGENT: '1' }), 'antigravity')
+    assert.equal(detectAgent({ ANTIGRAVITY_AGENT: '0' }), false)
+    assert.equal(detectAgent({ ANTIGRAVITY_AGENT: 'false' }), false)
+    assert.equal(detectAgent({ ANTIGRAVITY_AGENT: '' }), false)
+    assert.equal(detectAgent({ CLAUDE_CODE: '1' }), 'claude-code')
+    assert.equal(
+      detectAgent({ CLAUDECODE: '1', CLAUDE_CODE_IS_COWORK: '1' }),
+      'cowork'
+    )
+    assert.equal(
+      detectAgent({ CLAUDECODE: '1', CLAUDE_CODE_IS_COWORK: '0' }),
+      'claude-code'
+    )
+    assert.equal(detectAgent({ CODEX_SANDBOX: 'seatbelt' }), 'codex')
+    assert.equal(detectAgent({ OPENCODE_CLIENT: 'cli' }), 'opencode')
+    assert.equal(detectAgent({ COPILOT_CLI: '1' }), 'copilot')
+    assert.equal(
+      detectAgent({
+        T3CODE_THREAD_ID: 't1',
+        REPL_ID: 'r1',
+        CURSOR_TRACE_ID: 'trace-1',
+      }),
       false
     )
   })
@@ -57,7 +91,68 @@ describe('identifyAgent', () => {
     assert.deepEqual(identifyAgent({ GEMINI_CLI: '1' }), {
       agent: 'gemini-cli',
     })
+    assert.deepEqual(identifyAgent({ ANTIGRAVITY_AGENT: '1' }), {
+      agent: 'antigravity',
+    })
     assert.equal(identifyAgent({}), undefined)
+  })
+})
+
+describe('resolveMode', () => {
+  const ttyIo = (env: Record<string, string | undefined>) => ({
+    env,
+    stdin: Object.assign(Readable.from([]), { isTTY: true }),
+    stdout: Object.assign(
+      new Writable({
+        write(_c, _e, cb) {
+          cb()
+        },
+      }),
+      { isTTY: true }
+    ),
+    stderr: Object.assign(
+      new Writable({
+        write(_c, _e, cb) {
+          cb()
+        },
+      }),
+      { isTTY: true }
+    ),
+  })
+
+  test('detects ANTIGRAVITY_AGENT in a PTY and honors explicit overrides', () => {
+    assert.deepEqual(
+      resolveMode(
+        scanGlobalFlags([]),
+        ttyIo({ ANTIGRAVITY_AGENT: '1' }),
+        'ACME'
+      ).mode,
+      { format: 'json', agent: 'antigravity', interactive: false }
+    )
+    assert.deepEqual(
+      resolveMode(
+        scanGlobalFlags(['--no-agent']),
+        ttyIo({ ANTIGRAVITY_AGENT: '1' }),
+        'ACME'
+      ).mode,
+      { format: 'human', agent: false, interactive: true }
+    )
+    assert.deepEqual(
+      resolveMode(
+        scanGlobalFlags([]),
+        ttyIo({ ANTIGRAVITY_AGENT: '1', ACME_AGENT: '0' }),
+        'ACME'
+      ).mode,
+      { format: 'human', agent: false, interactive: true }
+    )
+    assert.deepEqual(
+      resolveMode(
+        scanGlobalFlags(['--format', 'human']),
+        ttyIo({ ANTIGRAVITY_AGENT: '1' }),
+        'ACME'
+      ).mode,
+      { format: 'human', agent: 'antigravity', interactive: false }
+    )
   })
 })
 
