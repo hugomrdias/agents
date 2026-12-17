@@ -221,7 +221,7 @@ clipact picks the format from the first of these that applies:
 3. A detected agent selects `json`.
 4. A stdout that is not a TTY selects `json`. Otherwise, the format is `human`.
 
-clipact detects an agent from `AI_AGENT` and `AGENT` first. Their value is the agent name, and `1` or `true` gives the name `unknown`. A value of the form `<name>_<version>_agent`, such as Claude Code's `claude-code_2-1-299_agent`, gives the name `claude-code`; the version must start with a digit, so `my_custom_agent` stays one name. It then checks these vendor variables: `CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`, `CODEX_THREAD_ID`, `CODEX_CI`, `GEMINI_CLI`, `CURSOR_AGENT`, `OPENCODE`, `AUGMENT_AGENT`, `COPILOT_AGENT_SESSION_ID`, `AMP_CURRENT_THREAD_ID`, and `QWEN_CODE_SESSION_ID`. `--agent`, `--no-agent`, and `<PREFIX>_AGENT=1|0|true|false` override detection. `CI` and `TERM` do not signal an agent.
+clipact detects an agent from `AI_AGENT` and `AGENT` first. Their value is the agent name, and `1` or `true` gives the name `unknown`. A value of the form `<name>_<version>_agent`, such as Claude Code's `claude-code_2-1-299_agent`, gives the name `claude-code`; the version must start with a digit, so `my_custom_agent` stays one name. It then checks these vendor variables: `CLAUDE_CODE_IS_COWORK`, `CLAUDECODE`, `CLAUDE_CODE`, `CLAUDE_CODE_CHILD_SESSION`, `CODEX_THREAD_ID`, `CODEX_CI`, `CODEX_SANDBOX`, `GEMINI_CLI`, `ANTIGRAVITY_AGENT`, `CURSOR_AGENT`, `CURSOR_TRACE_ID`, `OPENCODE`, `OPENCODE_CLIENT`, `AUGMENT_AGENT`, `COPILOT_AGENT_SESSION_ID`, `COPILOT_CLI`, `AMP_CURRENT_THREAD_ID`, and `QWEN_CODE_SESSION_ID`. `--agent`, `--no-agent`, and `<PREFIX>_AGENT=1|0|true|false` override detection. `CI` and `TERM` do not signal an agent.
 
 Detection changes presentation only:
 

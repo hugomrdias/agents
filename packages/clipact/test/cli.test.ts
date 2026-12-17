@@ -613,11 +613,30 @@ describe('modes', () => {
       env: { GEMINI_CLI: '1' },
     })
     assert.equal(dataOf(agent).id, 'x')
+    const antigravity = await invoke(cli, ['artifacts', 'get', 'x'], {
+      tty: true,
+      env: { ANTIGRAVITY_AGENT: '1' },
+    })
+    assert.equal(dataOf(antigravity).id, 'x')
     const forced = await invoke(cli, ['artifacts', 'get', 'x', '--no-agent'], {
       tty: true,
       env: { GEMINI_CLI: '1' },
     })
     assert.equal(forced.stdout, 'id: x\nsize: 42\n')
+    const envDisabled = await invoke(cli, ['artifacts', 'get', 'x'], {
+      tty: true,
+      env: { ANTIGRAVITY_AGENT: '1', ACME_AGENT: '0' },
+    })
+    assert.equal(envDisabled.stdout, 'id: x\nsize: 42\n')
+    const formatOverride = await invoke(
+      cli,
+      ['artifacts', 'get', 'x', '--format', 'human'],
+      {
+        tty: true,
+        env: { ANTIGRAVITY_AGENT: '1' },
+      }
+    )
+    assert.equal(formatOverride.stdout, 'id: x\nsize: 42\n')
   })
 
   test('honors framework variables and rejects invalid values', async () => {

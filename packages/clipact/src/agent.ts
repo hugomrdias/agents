@@ -3,15 +3,22 @@ export type Env = Record<string, string | undefined>
 
 /** Vendor variables that identify a coding agent, checked after `AI_AGENT` and `AGENT`. */
 const VENDOR_VARIABLES: [variable: string, agent: string][] = [
+  ['CLAUDE_CODE_IS_COWORK', 'cowork'],
   ['CLAUDECODE', 'claude-code'],
+  ['CLAUDE_CODE', 'claude-code'],
   ['CLAUDE_CODE_CHILD_SESSION', 'claude-code'],
   ['CODEX_THREAD_ID', 'codex'],
   ['CODEX_CI', 'codex'],
+  ['CODEX_SANDBOX', 'codex'],
   ['GEMINI_CLI', 'gemini-cli'],
+  ['ANTIGRAVITY_AGENT', 'antigravity'],
   ['CURSOR_AGENT', 'cursor'],
+  ['CURSOR_TRACE_ID', 'cursor'],
   ['OPENCODE', 'opencode'],
+  ['OPENCODE_CLIENT', 'opencode'],
   ['AUGMENT_AGENT', 'augment'],
   ['COPILOT_AGENT_SESSION_ID', 'copilot'],
+  ['COPILOT_CLI', 'copilot'],
   ['AMP_CURRENT_THREAD_ID', 'amp'],
   ['QWEN_CODE_SESSION_ID', 'qwen-code'],
 ]
