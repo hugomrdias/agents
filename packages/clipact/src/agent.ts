@@ -13,7 +13,6 @@ const VENDOR_VARIABLES: [variable: string, agent: string][] = [
   ['GEMINI_CLI', 'gemini-cli'],
   ['ANTIGRAVITY_AGENT', 'antigravity'],
   ['CURSOR_AGENT', 'cursor'],
-  ['CURSOR_TRACE_ID', 'cursor'],
   ['OPENCODE', 'opencode'],
   ['OPENCODE_CLIENT', 'opencode'],
   ['AUGMENT_AGENT', 'augment'],

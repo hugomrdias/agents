@@ -62,10 +62,16 @@ describe('detectAgent', () => {
       'claude-code'
     )
     assert.equal(detectAgent({ CODEX_SANDBOX: 'seatbelt' }), 'codex')
-    assert.equal(detectAgent({ CURSOR_TRACE_ID: 'trace-1' }), 'cursor')
     assert.equal(detectAgent({ OPENCODE_CLIENT: 'cli' }), 'opencode')
     assert.equal(detectAgent({ COPILOT_CLI: '1' }), 'copilot')
-    assert.equal(detectAgent({ T3CODE_THREAD_ID: 't1', REPL_ID: 'r1' }), false)
+    assert.equal(
+      detectAgent({
+        T3CODE_THREAD_ID: 't1',
+        REPL_ID: 'r1',
+        CURSOR_TRACE_ID: 'trace-1',
+      }),
+      false
+    )
   })
 })
 
