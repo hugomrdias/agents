@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/hugomrdias/agents/compare/clipact-v0.9.0...clipact-v0.10.0) (2026-12-17)
+
+
+### Features
+
+* **clipact:** detect Antigravity and additional coding agent env vars ([#35](https://github.com/hugomrdias/agents/issues/35)) ([25deede](https://github.com/hugomrdias/agents/commit/25deede813cc55bbcd0d8dec99c6fae32ae224d0))
+
 ## [0.9.0](https://github.com/hugomrdias/agents/compare/clipact-v0.8.1...clipact-v0.9.0) (2026-12-15)
 
 
